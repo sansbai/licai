@@ -27,3 +27,6 @@ Thumbs.db
 .idea/
 .vscode/
 *.log
+
+# ---- 测试用沙箱数据 ----
+_sandbox/

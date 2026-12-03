@@ -49,7 +49,16 @@ def data_dir() -> Path:
 
     优先放程序旁边（用户能直接看到、方便拷走备份）；
     若装在 Program Files 这类没写权限的地方，退到用户目录。
+
+    环境变量 LIUSHUI_DATA_DIR 可以强制指定，专供测试用：
+    拿真实账本跑写操作的测试，一不小心就把假数据记进真账里了。
     """
+    override = os.environ.get("LIUSHUI_DATA_DIR")
+    if override:
+        path = Path(override)
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
     primary = app_dir() / "data"
     if _writable(primary):
         return primary
