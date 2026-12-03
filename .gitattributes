@@ -1,0 +1,14 @@
+# 批处理必须是 CRLF，否则 cmd 解析跨行括号块会失败（踩过这个坑）
+*.bat text eol=crlf
+
+# 其余文本统一 LF，脚本里不混入 CR
+*.py  text eol=lf
+*.js  text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.md  text eol=lf
+*.txt text eol=lf
+
+# 二进制
+*.png binary
+*.ico binary

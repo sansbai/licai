@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>流水账 · 收支汇总</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-main">
+    <div class="brand"><span class="brand-mark"></span>流水账</div>
+    <div class="topbar-actions">
+      <div class="month-pick">
+        <button id="month-prev" title="上个月">‹</button>
+        <span id="month-label">—</span>
+        <button id="month-next" title="下个月">›</button>
+      </div>
+      <button class="btn" id="btn-add">记一笔</button>
+      <button class="btn btn-primary" id="btn-import">导入账单</button>
+    </div>
+  </div>
+  <div class="summary" id="summary"></div>
+  <nav class="tabs">
+    <button class="tab is-active" data-view="overview">概览</button>
+    <button class="tab" data-view="detail">明细</button>
+    <button class="tab" data-view="chat">对话</button>
+  </nav>
+</header>
+
+<main class="main">
+
+  <!-- ============================================================ 概览 -->
+  <section class="view is-active" id="view-overview">
+    <div class="kpi-grid" id="kpi-grid"></div>
+
+    <div class="card chart-card" style="margin-bottom:14px">
+      <div class="card-head">
+        <h3>资产走势</h3>
+        <span class="hint" id="assets-hint">账户余额合计</span>
+      </div>
+      <div class="chart-box" style="height:220px"><canvas id="chart-assets"></canvas></div>
+      <div class="chart-note" id="assets-note"></div>
+    </div>
+
+    <div class="card" id="assets-panel" hidden style="margin-bottom:14px">
+      <div class="card-head">
+        <h3>账户明细</h3>
+        <span class="hint">点金额可校准余额</span>
+      </div>
+      <div class="cat-list" id="assets-list"></div>
+    </div>
+
+    <div class="stat-grid">
+      <div class="card chart-card">
+        <div class="card-head"><h3>月度收支趋势</h3><span class="hint">近 12 个月</span></div>
+        <div class="chart-box"><canvas id="chart-monthly"></canvas></div>
+      </div>
+      <div class="card chart-card">
+        <div class="card-head"><h3>每日支出</h3><span class="hint" id="daily-hint">本月</span></div>
+        <div class="chart-box"><canvas id="chart-daily"></canvas></div>
+      </div>
+      <div class="card chart-card">
+        <div class="card-head"><h3>支出构成</h3><span class="hint">本月</span></div>
+        <div class="chart-box"><canvas id="chart-category"></canvas></div>
+      </div>
+      <div class="card chart-card">
+        <div class="card-head"><h3>收入构成</h3><span class="hint">本月</span></div>
+        <div class="chart-box"><canvas id="chart-income"></canvas></div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <div class="card-head"><h3>账户对比</h3><span class="hint">本月支出</span></div>
+      <div class="cat-list" id="account-list"></div>
+    </div>
+  </section>
+
+  <!-- ============================================================ 明细 -->
+  <section class="view" id="view-detail">
+    <div class="card filters">
+      <div class="filter-row">
+        <select id="f-account"><option value="">全部账户</option></select>
+        <select id="f-category"><option value="">全部类别</option></select>
+        <select id="f-direction">
+          <option value="">全部收支</option>
+          <option value="expense">支出</option>
+          <option value="income">收入</option>
+          <option value="transfer">转账</option>
+        </select>
+        <input type="date" id="f-from">
+        <span style="color:var(--faint)">—</span>
+        <input type="date" id="f-to">
+      </div>
+      <div class="filter-row">
+        <input type="search" id="f-keyword" placeholder="搜索对方、商品或备注…">
+        <label class="check"><input type="checkbox" id="f-merged"> 显示已合并</label>
+        <button class="btn btn-sm" id="f-reset">重置</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="sum-line" id="detail-sum"></div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>日期</th><th>类型</th><th>类别</th><th>对方 / 商品</th>
+              <th class="num">金额</th><th>账户</th><th>来源</th><th>备注</th><th></th>
+            </tr>
+          </thead>
+          <tbody id="tx-body"></tbody>
+        </table>
+      </div>
+      <div class="pager" id="pager"></div>
+    </div>
+  </section>
+
+  <!-- ============================================================ 对话 -->
+  <section class="view" id="view-chat">
+    <div class="card">
+      <div class="chat-scroll" id="chat-scroll"></div>
+      <div class="chat-dock">
+        <div class="chips" id="chat-chips">
+          <span class="chip">这个月花了多少</span>
+          <span class="chip">上个月支付宝花了多少</span>
+          <span class="chip">这个月餐饮</span>
+          <span class="chip">收入 工资 8000 建行</span>
+        </div>
+        <form class="chat-form" id="chat-form">
+          <input id="chat-input" placeholder="说一句话记一笔，或问一句查账…" autocomplete="off">
+          <button class="btn btn-primary" type="submit">发送</button>
+        </form>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<!-- ============================================================== 导入抽屉 -->
+<div class="drawer" id="drawer-import">
+  <div class="drawer-panel">
+    <div class="drawer-head">
+      <h2>导入账单</h2>
+      <button class="icon-btn" data-close="drawer-import">✕</button>
+    </div>
+    <div class="drawer-body">
+      <div class="drop" id="drop">
+        <strong>点这里选择文件，或把文件拖进来</strong>
+        支持微信 / 支付宝 / 银行的 .xlsx、.xls、.csv
+      </div>
+      <input type="file" id="file-input" accept=".xlsx,.xls,.csv" hidden>
+
+      <div class="field" style="margin-top:14px">
+        <label>这笔账单属于哪个账户</label>
+        <select id="import-account"></select>
+      </div>
+
+      <div id="import-result" class="result-box"></div>
+
+      <details class="guide">
+        <summary>微信账单怎么导出？</summary>
+        <ol>
+          <li>我 → 服务 → 钱包 → 右上角「账单」</li>
+          <li>右上角「···」→ 常见问题 → <b>下载账单</b></li>
+          <li>选「用于个人对账」→ 选时间范围 → 填邮箱</li>
+          <li>邮件里是<b>加密压缩包</b>，解压密码在「微信支付」服务通知里，不在邮件里</li>
+        </ol>
+      </details>
+
+      <details class="guide">
+        <summary>支付宝账单怎么导出？</summary>
+        <ol>
+          <li>我的 → 账单 → 右上角「···」</li>
+          <li><b>开具交易流水证明</b> → 用于个人对账</li>
+          <li>邮箱会收到 CSV（GBK 编码，能直接导入）</li>
+        </ol>
+      </details>
+    </div>
+  </div>
+</div>
+
+<!-- ============================================================== 记账抽屉 -->
+<div class="drawer" id="drawer-tx">
+  <div class="drawer-panel">
+    <div class="drawer-head">
+      <h2 id="tx-title">记一笔</h2>
+      <button class="icon-btn" data-close="drawer-tx">✕</button>
+    </div>
+    <div class="drawer-body">
+      <div class="field">
+        <label>收支类型</label>
+        <select id="tx-direction">
+          <option value="expense">支出</option>
+          <option value="income">收入</option>
+          <option value="transfer">转账 / 不计收支</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>金额</label>
+        <input type="number" id="tx-amount" step="0.01" min="0" placeholder="0.00">
+      </div>
+      <div class="field">
+        <label>账户</label>
+        <select id="tx-account"></select>
+      </div>
+      <div class="field" id="tx-cat-field">
+        <label>类别</label>
+        <select id="tx-category"></select>
+      </div>
+      <div class="field">
+        <label>时间</label>
+        <input type="datetime-local" id="tx-time">
+      </div>
+      <div class="field">
+        <label>对方</label>
+        <input type="text" id="tx-payee" placeholder="店名、人名，可留空">
+      </div>
+      <div class="field">
+        <label>备注</label>
+        <input type="text" id="tx-note" placeholder="可留空">
+      </div>
+      <button class="btn btn-primary" id="tx-save" style="width:100%">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="/static/vendor/chart.umd.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
