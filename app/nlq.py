@@ -98,6 +98,7 @@ QUERY_WORDS = ("多少", "几笔", "几单", "占比", "趋势", "统计", "查"
 # 这些词出现时一定是问句，即使句子里有数字（年份、日期常被误当金额）
 STRONG_QUERY_WORDS = ("多少", "几笔", "几单", "占比", "趋势", "统计", "汇总", "一共", "总共")
 GREETING = ("你好", "hi", "hello", "在吗", "帮助", "怎么用", "help", "菜单")
+ASSET_WORDS = ("总资产", "资产", "余额")
 
 
 def _strip_symbols(text: str) -> str:
@@ -196,6 +197,29 @@ def _answer_query(query: dict) -> dict:
             "direction": query["direction"],
         },
     }
+
+
+# --------------------------------------------------------------------------- 资产
+
+def _answer_assets(text: str) -> dict:
+    """问资产/余额。提到具体账户就只答那一个，否则给总资产。"""
+    from . import balance
+
+    snap = balance.snapshot()
+    account = repo.find_account_by_text(text)
+    if account:
+        row = next((a for a in snap["accounts"] if a["id"] == account["id"]), None)
+        if row:
+            return {
+                "intent": "assets",
+                "reply": f"{row['name']} 现在 {fmt_money(row['balance_cents'])}，"
+                         f"按流水推算到 {snap['as_of']}。",
+                "assets": snap,
+            }
+
+    lines = [f"总资产 {fmt_money(snap['total_cents'])}，{len(snap['accounts'])} 个账户："]
+    lines += [f"· {a['name']} {fmt_money(a['balance_cents'])}" for a in snap["accounts"]]
+    return {"intent": "assets", "reply": "\n".join(lines), "assets": snap}
 
 
 # --------------------------------------------------------------------------- 记账
@@ -351,6 +375,11 @@ def handle(text: str) -> dict:
     if any(word in lowered for word in GREETING) and len(text) <= 12:
         return {"intent": "help", "reply": _HELP}
 
+    if any(word in text for word in ASSET_WORDS) or (
+        "多少钱" in text and repo.find_account_by_text(text)
+    ):
+        return _answer_assets(text)
+
     wants_query = any(word in text for word in QUERY_WORDS)
     strong_query = any(word in text for word in STRONG_QUERY_WORDS)
     has_amount = _find_amount(text)[0] is not None
@@ -382,7 +411,8 @@ def handle(text: str) -> dict:
 
 
 _HELP = (
-    "我能做两件事：\n"
+    "我能做三件事：\n"
     "· 记一笔：「午饭 35 微信」「收入 工资 8000 建行」「转 500 微信→建行」\n"
-    "· 查一查：「上个月支付宝花了多少」「这个月餐饮」「近30天支出」"
+    "· 查一查：「上个月支付宝花了多少」「这个月餐饮」「近30天支出」\n"
+    "· 看余额：「总资产」「微信余额多少」"
 )
