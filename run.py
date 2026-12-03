@@ -8,7 +8,8 @@ import webbrowser
 
 import uvicorn
 
-from app import db
+from app import db, paths
+from app.api import app as fastapi_app
 
 HOST = "127.0.0.1"
 BASE_PORT = 8765
@@ -31,13 +32,32 @@ def main() -> None:
     print("=" * 52)
     print("  流水账本已启动")
     print(f"  地址：{url}")
+    print(f"  数据：{paths.data_dir()}")
     print("  这个黑窗口不要关，关掉服务就停了")
     print("=" * 52)
     threading.Timer(1.2, lambda: webbrowser.open(url)).start()
     try:
-        uvicorn.run("app.api:app", host=HOST, port=port, log_level="warning")
+        # 显式指定 loop / http，不让 uvicorn 运行时去探测模块：
+        # 打包成 exe 后那些探测会失败，源码运行则没有区别。
+        uvicorn.run(fastapi_app, host=HOST, port=port, log_level="warning",
+                    loop="asyncio", http="h11")
     except KeyboardInterrupt:
         pass
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception:
+        import traceback
+
+        traceback.print_exc()
+        print("\n启动失败，请把上面的错误信息发给维护者。")
+        try:
+            input("按回车键关闭...")
+        except (EOFError, RuntimeError):
+            pass
+        sys.exit(1)
 
 
 if __name__ == "__main__":

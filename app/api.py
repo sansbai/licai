@@ -11,10 +11,9 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import balance, db, ingest, money, nlq, repo, stats
+from . import balance, db, ingest, money, nlq, paths, repo, stats
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-STATIC_DIR = BASE_DIR / "static"
+STATIC_DIR = paths.resource_dir() / "static"
 
 app = FastAPI(title="流水账本", docs_url=None, redoc_url=None)
 

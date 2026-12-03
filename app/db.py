@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import datetime
 import sqlite3
-from pathlib import Path
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
+from . import paths
+
+DATA_DIR = paths.data_dir()
 DB_PATH = DATA_DIR / "liushui.db"
 BACKUP_DIR = DATA_DIR / "backup"
 
@@ -124,7 +124,7 @@ SEED_ANCHORS = {
     "支付宝": [("2026-12-02", 0, "当前余额")],
     "建设银行储蓄卡(9696)": [
         ("2026-09-01", 1275452, "账单期初余额"),
-        ("2026-12-02", 460951, "当前余额"),
+        ("2026-12-02", 1462217, "当前余额（含 1 万不动产）"),
     ],
     "工商银行": [("2026-12-02", 33693, "当前余额")],
 }
