@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>流水账 · 收支汇总</title>
 <link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/case.css">
 </head>
 <body>
 
@@ -26,6 +27,7 @@
     <button class="tab is-active" data-view="overview">概览</button>
     <button class="tab" data-view="detail">明细</button>
     <button class="tab" data-view="chat">对话</button>
+    <button class="tab" data-view="case">资金分析</button>
   </nav>
 </header>
 
@@ -136,6 +138,11 @@
     </div>
   </section>
 
+  <!-- ============================================================ 资金分析 -->
+  <section class="view" id="view-case">
+    <div id="case-app"></div>
+  </section>
+
 </main>
 
 <!-- ============================================================== 导入抽屉 -->
@@ -226,9 +233,21 @@
   </div>
 </div>
 
+<!-- ============================================================== 案件抽屉 -->
+<div class="drawer" id="drawer-case">
+  <div class="drawer-panel">
+    <div class="drawer-head">
+      <h2 id="case-drawer-title">—</h2>
+      <button class="icon-btn" data-close="drawer-case">✕</button>
+    </div>
+    <div class="drawer-body" id="case-drawer-body"></div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script src="/static/vendor/chart.umd.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/case.js"></script>
 </body>
 </html>

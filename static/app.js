@@ -81,7 +81,7 @@
     await loadDetail();
 
     const wantView = params.get("view");
-    if (["overview", "detail", "chat"].includes(wantView)) switchView(wantView);
+    if (["overview", "detail", "chat", "case"].includes(wantView)) switchView(wantView);
   }
 
   function fillSelects() {
@@ -223,6 +223,8 @@
       $("#chat-scroll").dataset.inited = "1";
       botSay("我可以帮你记一笔，也能查账。\n比如「午饭 35 微信」，或者「上个月支付宝花了多少」。");
     }
+    // 资金分析是独立模块，自己管自己的渲染，这里只通知一声
+    document.dispatchEvent(new CustomEvent("viewchange", { detail: { view: name } }));
   }
 
   function openDrawer(id) { $("#" + id).classList.add("is-open"); }

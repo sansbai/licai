@@ -12,10 +12,14 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import balance, db, ingest, money, nlq, paths, repo, stats
+from .case_api import router as case_router
 
 STATIC_DIR = paths.resource_dir() / "static"
 
 app = FastAPI(title="流水账本", docs_url=None, redoc_url=None)
+
+# 资金分析是独立模块：独立库、独立路由。删掉这一行就和加功能之前完全一样。
+app.include_router(case_router)
 
 # 解析结果临时缓存：token -> (时间戳, 原始行, 表头行号, 表头, 解析上下文)
 _CACHE: dict[str, dict] = {}
