@@ -36,12 +36,17 @@ if errorlevel 1 (
 )
 
 echo [3/3] 整理产物...
-copy /y "dist\Liushui.exe" "dist\流水账本.exe" >nul
+if exist "dist\流水账本.exe" del "dist\流水账本.exe" >nul
+move /y "dist\Liushui.exe" "dist\流水账本.exe" >nul
 
 echo.
 echo ============================================
 echo   完成：dist\流水账本.exe
-echo   把这一个文件发给别人，双击就能用
-echo   数据会存在 exe 旁边的 data 文件夹里
+echo   目录里只有这一个 exe，直接发给别人即可
+echo   对方第一次打开是空账本，余额从 0 开始
+echo ============================================
+echo.
+echo   想连自己的账目一起带走？
+echo   把项目里的 data 文件夹复制到 exe 旁边即可。
 echo ============================================
 pause
