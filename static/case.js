@@ -463,7 +463,7 @@
         ${names.map((k) => {
           const p = r.params[k];
           const val = r.param_values[k];
-          const isSwitch = k === "platform_words_enabled";
+          const isSwitch = k === "platform_words_enabled" || k.endsWith("_enabled");
           return `<div class="param-item">
             <div class="param-head"><code>${esc(k)}</code>${levelBadge(p.level, p.level_note)}</div>
             ${isSwitch
@@ -513,8 +513,10 @@
       return;
     }
 
-    const hit = r.rules.filter((x) => x.count > 0);
-    const miss = r.rules.filter((x) => !x.count);
+    const off = r.rules.filter((x) => x.enabled === false);
+    const live = r.rules.filter((x) => x.enabled !== false);
+    const hit = live.filter((x) => x.count > 0);
+    const miss = live.filter((x) => !x.count);
 
     $("#case-panel").innerHTML = `
       <div class="case-note" style="margin-bottom:14px">
@@ -525,7 +527,7 @@
         <div class="kpi"><label>流水</label><b>${r.flow_count}</b><small>${r.account_count} 个账户</small></div>
         <div class="kpi"><label>对手方</label><b>${r.counterparty_count}</b><small>去重后</small></div>
         <div class="kpi"><label>内部转账</label><b>${r.internal_edge_count}</b><small>案件账户之间</small></div>
-        <div class="kpi"><label>命中规则</label><b class="out">${hit.length}</b><small>共 ${r.rules.length} 条</small></div>
+        <div class="kpi"><label>命中规则</label><b class="out">${hit.length}</b><small>共 ${live.length} 条启用${off.length ? `，${off.length} 条默认关闭` : ""}</small></div>
       </div>
 
       ${r.date_only_accounts.length ? `<div class="case-note" style="margin-bottom:14px">
@@ -536,6 +538,12 @@
       ${paramPanel(r)}
 
       ${hit.map((rule) => ruleBlock(rule, r.findings[rule.id] || [])).join("")}
+
+      ${off.length ? `<div class="ins-block">
+        <h3>默认关闭的规则 <span class="count">${off.length} 条</span></h3>
+        <p class="why">这些规则在公开基准上没有任何证据支持，所以默认不跑。要用可以在上面的参数面板打开。</p>
+        ${off.map((x) => `<p class="why"><b>${esc(x.id)} ${esc(x.name)}</b>：${esc(x.disabled_reason || "")}</p>`).join("")}
+      </div>` : ""}
 
       ${miss.length ? `<div class="ins-block">
         <h3>未命中的规则 <span class="count">${miss.length} 条</span></h3>

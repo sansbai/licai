@@ -26,9 +26,10 @@ from . import case_db
 # 等级 E 的参数全部可配置，界面必须标「未经文献验证」。
 PARAMS: dict[str, dict] = {
     "window_hours": {
-        "value": 24, "level": "E",
-        "source": "Altman et al. 2023 附录 GFP 配置「1 天」",
-        "desc": "一般形态的时间窗。原文是 IBM 工程默认值，不是验证过的阈值",
+        "value": 168, "level": "E",
+        "source": "原值 24 来自 Altman et al. 2023 附录 GFP 配置「1 天」——那是特征聚合窗口，"
+                  "不是模式跨度；168 依据本基准 HI-Small 的模式跨度中位数（24–151 小时），见规范 5.8",
+        "desc": "一般形态的时间窗。168 是按合成基准调的，继承模拟器假设，不是真实案件结论",
     },
     "scatter_gather_window_hours": {
         "value": 6, "level": "E",
@@ -36,9 +37,11 @@ PARAMS: dict[str, dict] = {
         "desc": "分散-聚集专用窗口",
     },
     "fan_k": {
-        "value": 2, "level": "A",
-        "source": "Altman et al. 2023 §3.2「at least k ≥ 2 different vertices」",
-        "desc": "扇入/扇出的最小不同对手数。k=2 是文献定义的最小值，会产生大量低强度实例",
+        "value": 3, "level": "E",
+        "source": "定义来自 Altman et al. 2023 §3.2「at least k ≥ 2 different vertices」（A 级），"
+                  "但取值 3 来自本基准调参，不是文献结论，见规范 5.8",
+        "desc": "扇入/扇出的最小不同对手数。k=2 是文献最小值，在本基准上每案产生约 35 条告警；"
+                "k=3 降到约 8 条，覆盖率不降",
     },
     "cycle_min_len": {
         "value": 3, "level": "A",
@@ -87,6 +90,23 @@ PARAMS: dict[str, dict] = {
         "source": "无。平台名清单是经验清单，没有任何文献依据",
         "desc": "命中平台名清单的对手方也判为枢纽节点。设为 0 可关闭",
     },
+    "r11_enabled": {
+        "value": 0, "level": "E",
+        "source": "规范 5.8：HI-Small 上 R11 在正例案件里的 178 个实例无一触及洗钱流水，对照组另有 132 个",
+        "desc": "共同对手方规则默认关闭。设为 1 开启",
+    },
+    "r12_enabled": {
+        "value": 0, "level": "E",
+        "source": "规范 5.8：对照组实例数是正例的 3.56 倍；HI-Small 多币种且无汇率，50 万是人民币口径",
+        "desc": "大额交易监测默认关闭。真实案件里监管口径是硬的，本基准证明不了它。设为 1 开启",
+    },
+}
+
+# 规则开关与「默认关闭」的理由。关掉的规则仍然在规则表里，前端要显示理由。
+RULE_SWITCH = {"R11": "r11_enabled", "R12": "r12_enabled"}
+RULE_OFF_REASON = {
+    "R11": "本基准上它在正例案件里的 178 个实例无一触及洗钱流水，默认关闭。可在参数面板打开。",
+    "R12": "本基准上对照组实例数是正例的 3.56 倍，且多币种无汇率，默认关闭。可在参数面板打开。",
 }
 
 # 平台名清单。**没有任何文献依据**，是经验清单（规范 R11）。
@@ -103,7 +123,8 @@ RULES: list[dict] = [
         "id": "R1", "name": "扇出 fan-out", "level": "A",
         "source": "Altman et al. 2023 §3.2",
         "definition": "账户 v 在时间窗内向 ≥ k 个不同下游对手转出",
-        "note": "k=2 是文献定义的最小值。实际使用建议调高，否则低强度实例会淹没清单。",
+        "note": "定位：在**已经立案**的案件里把可疑流水圈进实例（本基准覆盖 96% 的洗钱流水）。"
+                "**不能用来判断案件可不可疑**——对照组上它的实例数是正例的 0.85–0.92。",
     },
     {
         "id": "R2", "name": "扇入 fan-in", "level": "A",
@@ -260,10 +281,49 @@ class Graph:
         self.skipped_time = 0
         self.flow_count = 0
         self.internal_edge_count = 0
+        self.self_transfer_count = 0
+        self.deduped_internal = 0
+        # 未进图的流水 id：合并掉的重复内部转账 + 自转账。前端可以据此说明哪些流水没参与检测。
+        self.skipped_flow_ids: set[int] = set()
 
         self._build(flows)
 
+    def _dedup_internal(self, flows: list[dict]) -> set[int]:
+        """同一笔内部转账在两份流水里各存一条时，合并成一条。
+
+        A 的流水里是 expense（对方账号=B），B 的流水里是 income（对方账号=A），
+        时间和金额相同——这是同一笔转账。真实的转账笔数 = max(A 侧条数, B 侧条数)，
+        多出来的行不进图。不合并的话内部边的笔数、金额、环枚举全部翻倍。
+
+        局限：两侧金额不同的内部转账（跨币种）合并不上。
+        """
+        groups: dict[tuple, list[list[int]]] = {}
+        for f in flows:
+            if f["is_refund"]:
+                continue
+            aid = f["account_id"]
+            if aid not in self.accounts:
+                continue
+            target = self.account_nos.get(f["counterparty_account"] or "")
+            if not target or target == aid or f["direction"] not in ("expense", "income"):
+                continue
+            ts = _parse_time(f["occurred_at"])
+            if ts is None:
+                continue
+            src, dst = (aid, target) if f["direction"] == "expense" else (target, aid)
+            slot = groups.setdefault((src, dst, ts, f["amount_cents"]), [[], []])
+            slot[0 if aid == src else 1].append(f["id"])
+
+        skip: set[int] = set()
+        for from_src, from_dst in groups.values():
+            if not from_dst:
+                continue
+            keep_dst = max(len(from_src), len(from_dst)) - len(from_src)
+            skip.update(from_dst[keep_dst:])
+        return skip
+
     def _build(self, flows: list[dict]) -> None:
+        dedup_skip = self._dedup_internal(flows)
         time_stats: dict[int, list[int]] = {}
         for f in flows:
             if f["is_refund"]:
@@ -271,6 +331,17 @@ class Graph:
             self.flow_count += 1
             aid = f["account_id"]
             if aid not in self.accounts:
+                continue
+            # 自转账：对方账号就是自己的账号，钱没有流向别的账户，不进图。
+            # 不拦住的话，自己的账号会变成一个「对手方」，扇入扇出和共同对手方都会被污染。
+            own_no = self.accounts[aid].get("account_no") or ""
+            if own_no and (f["counterparty_account"] or "") == own_no:
+                self.self_transfer_count += 1
+                self.skipped_flow_ids.add(f["id"])
+                continue
+            if f["id"] in dedup_skip:
+                self.deduped_internal += 1
+                self.skipped_flow_ids.add(f["id"])
                 continue
             ts = _parse_time(f["occurred_at"])
             if ts is None:
@@ -1135,12 +1206,21 @@ def analyze(case_id: int, params: dict | None = None, limit: int = 50) -> dict:
     findings["R7"] = _detect_stack(graph, values, limit)
     findings["R8"] = _detect_zero_out(graph, values, limit)
     findings["R9"] = _detect_pass_through(graph, values, limit)
+    # R11 关掉时仍然算枢纽节点——「噪音源」那块要显示排除了谁。
     pairs, hubs = _detect_common_counterparties(graph, values, limit)
-    findings["R11"] = pairs
-    findings["R12"] = _detect_large_amount(graph, values, limit)
+    findings["R11"] = pairs if values["r11_enabled"] else []
+    findings["R12"] = _detect_large_amount(graph, values, limit) if values["r12_enabled"] else []
 
-    rules = [{**r, "level_note": _LEVEL_NOTE[r["level"]], "count": len(findings.get(r["id"], []))}
-             for r in RULES]
+    rules = []
+    for r in RULES:
+        switch = RULE_SWITCH.get(r["id"])
+        enabled = bool(values[switch]) if switch else True
+        rules.append({
+            **r, "level_note": _LEVEL_NOTE[r["level"]],
+            "count": len(findings.get(r["id"], [])),
+            "enabled": enabled,
+            "disabled_reason": "" if enabled else RULE_OFF_REASON.get(r["id"], ""),
+        })
 
     return {
         "empty": False,
@@ -1150,6 +1230,8 @@ def analyze(case_id: int, params: dict | None = None, limit: int = 50) -> dict:
         "account_count": len(accounts),
         "counterparty_count": len(graph.counterparties),
         "internal_edge_count": graph.internal_edge_count,
+        "self_transfer_count": graph.self_transfer_count,
+        "deduped_internal": graph.deduped_internal,
         "date_only_accounts": [graph.labels.get(a, str(a)) for a in sorted(graph.date_only)],
         "skipped_time": graph.skipped_time,
         "params": meta,
@@ -1160,11 +1242,18 @@ def analyze(case_id: int, params: dict | None = None, limit: int = 50) -> dict:
         "limits": [
             "内部边靠对方账号精确匹配案件账户。对方账号被脱敏（Z******0010）时匹配不上，"
             "账户之间的关系会漏。",
+            f"同一笔内部转账在两份流水里各存一条时，建图已合并为一条（本次合并 "
+            f"{graph.deduped_internal} 条）。两侧金额不同的（跨币种）合并不上。",
+            f"自转账（对方账号就是自己的账号）{graph.self_transfer_count} 条不参与检测——"
+            "钱没有流向别的账户，算成对手方会污染扇入扇出。",
             "对手方的流出未知，所以 R4 / R5 / R6 / R7 的中间层只能是案件账户。",
             "表结构没有 IP / MAC 字段。央行电诈通知附件 1 第(十三)项"
             "「不同主体账户使用同一 IP 或 MAC 地址」是最硬的技术证据，本系统现在给不出。",
             "缺少现金与跨境标识，R12 只算了境内自然人 50 万一档。",
-            "评估环节未实现：需要带 Is Laundering 标签的公开基准数据，见规范第 5 节。",
+            "评估用的是公开合成基准 IBM AML HI-Small（规范第 5 节）：它能量出每条规则在合法"
+            "流量上报多少条，但真值模式由模拟器按同样的拓扑定义注入，**不能证明规则对真实案件有效**。",
+            "默认参数下，对照组的合法账户有 87% 会被至少一条规则点名——清单会被淹没，"
+            "扇出/扇入/聚集-分散在对照组上的告警量是正例的 83–92%。参数请按案件规模调。",
         ],
         "disclaimer": (
             "以下结果由资金流水统计得出，只表示关联强度与异常程度，不构成对任何人的定性。"
