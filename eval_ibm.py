@@ -295,7 +295,7 @@ def run_case(case: dict, rows: list[dict], values: dict, limit: int,
         "R4": A._detect_scatter_gather(graph, values, limit),
         "R5": A._detect_cycles(graph, values, limit),
         "R6": A._detect_bipartite(graph, values, limit),
-        "R7": A._detect_stack(graph, values, limit),
+        "R7": A._detect_stack(graph, values, limit) if values.get("r7_enabled") else [],
         "R8": A._detect_zero_out(graph, values, limit),
         "R9": A._detect_pass_through(graph, values, limit),
     }

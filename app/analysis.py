@@ -90,6 +90,12 @@ PARAMS: dict[str, dict] = {
         "source": "无。平台名清单是经验清单，没有任何文献依据",
         "desc": "命中平台名清单的对手方也判为枢纽节点。设为 0 可关闭",
     },
+    "r7_enabled": {
+        "value": 0, "level": "E",
+        "source": "规范 5.9 缺陷 3：R7 中间节点要求满足 R8（至少 2 笔流入），与 stack 每层 1 进 1 出的单链定义冲突；"
+                  "修掉内部边重复计数后，R7 在基准上只剩 1 个实例、几乎不产出线索",
+        "desc": "多层转手规则默认关闭。设为 1 开启（注意：判定条件缺陷未修，开启后产出仍极少）",
+    },
     "r11_enabled": {
         "value": 0, "level": "E",
         "source": "规范 5.8：HI-Small 上 R11 在正例案件里的 178 个实例无一触及洗钱流水，对照组另有 132 个",
@@ -103,8 +109,10 @@ PARAMS: dict[str, dict] = {
 }
 
 # 规则开关与「默认关闭」的理由。关掉的规则仍然在规则表里，前端要显示理由。
-RULE_SWITCH = {"R11": "r11_enabled", "R12": "r12_enabled"}
+RULE_SWITCH = {"R7": "r7_enabled", "R11": "r11_enabled", "R12": "r12_enabled"}
 RULE_OFF_REASON = {
+    "R7": "中间节点要求满足 R8（至少 2 笔流入），与 stack 每层 1 进 1 出的单链定义冲突（规范 5.9 缺陷 3）；"
+          "修掉内部边重复计数后基准上只剩 1 个实例，默认关闭。可在参数面板打开。",
     "R11": "本基准上它在正例案件里的 178 个实例无一触及洗钱流水，默认关闭。可在参数面板打开。",
     "R12": "本基准上对照组实例数是正例的 3.56 倍，且多币种无汇率，默认关闭。可在参数面板打开。",
 }
@@ -160,7 +168,7 @@ RULES: list[dict] = [
         "id": "R7", "name": "多层转手 stack", "level": "E",
         "source": "Altman et al. 2023 §3.2 只说「多加一层二部」，未给判定条件",
         "definition": "内部图上长度 ≥ 3 条边的有向简单路径，且每个中间节点满足 R8 过手特征",
-        "note": "形式化是本项目决定，等级 E。",
+        "note": "形式化是本项目决定，等级 E。默认关闭：中间节点条件与 R8 的 min_in=2 冲突（规范 5.9 缺陷 3）。",
     },
     {
         "id": "R8", "name": "中间账户过手 zero-out", "level": "A",
@@ -1203,7 +1211,7 @@ def analyze(case_id: int, params: dict | None = None, limit: int = 50) -> dict:
     findings["R4"] = _detect_scatter_gather(graph, values, limit)
     findings["R5"] = _detect_cycles(graph, values, limit)
     findings["R6"] = _detect_bipartite(graph, values, limit)
-    findings["R7"] = _detect_stack(graph, values, limit)
+    findings["R7"] = _detect_stack(graph, values, limit) if values["r7_enabled"] else []
     findings["R8"] = _detect_zero_out(graph, values, limit)
     findings["R9"] = _detect_pass_through(graph, values, limit)
     # R11 关掉时仍然算枢纽节点——「噪音源」那块要显示排除了谁。
