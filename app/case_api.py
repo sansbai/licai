@@ -276,10 +276,41 @@ def api_list_imports(case_id: int):
 # --------------------------------------------------------------------------- 分析
 
 @router.get("/{case_id}/analysis")
-def api_analysis(case_id: int, window: int = 60, limit: int = 50):
-    """一次算出全部线索。单次读全案流水，比每个维度一个接口快得多。"""
+def api_analysis(
+    case_id: int,
+    window_hours: float | None = None,
+    scatter_gather_window_hours: float | None = None,
+    fan_k: int | None = None,
+    cycle_min_len: int | None = None,
+    cycle_max_len: int | None = None,
+    zero_out_ratio: float | None = None,
+    pass_through_similarity: float | None = None,
+    hub_degree_ratio: float | None = None,
+    platform_words_enabled: int | None = None,
+    limit: int = 50,
+):
+    """跑全部形态检测规则。
+
+    所有参数都是可覆盖的工程默认值——规范第 2 节里等级 E 的参数不允许写死，
+    使用者要能自己调。返回值按规则分组，不打分。
+    """
     _case_or_404(case_id)
-    return analysis.analyze(case_id, window_min=max(1, min(1440, window)), limit=max(1, min(200, limit)))
+    overrides = {
+        "window_hours": window_hours,
+        "scatter_gather_window_hours": scatter_gather_window_hours,
+        "fan_k": fan_k,
+        "cycle_min_len": cycle_min_len,
+        "cycle_max_len": cycle_max_len,
+        "zero_out_ratio": zero_out_ratio,
+        "pass_through_similarity": pass_through_similarity,
+        "hub_degree_ratio": hub_degree_ratio,
+        "platform_words_enabled": platform_words_enabled,
+    }
+    return analysis.analyze(
+        case_id,
+        params={k: v for k, v in overrides.items() if v is not None},
+        limit=max(1, min(200, limit)),
+    )
 
 
 # --------------------------------------------------------------------------- 流水

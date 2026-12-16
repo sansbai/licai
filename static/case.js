@@ -62,7 +62,7 @@
     imports: [],
     preview: null,
     insights: null,
-    windowMin: 60,
+    params: {},
     loaded: false,
   };
 
@@ -182,7 +182,7 @@
         </div>
       </div>
       <nav class="case-tabs">
-        ${[["overview", "总览"], ["insights", "线索"], ["flows", "流水"], ["accounts", "人员与账户"], ["imports", "导入记录"]]
+        ${[["overview", "总览"], ["insights", "形态检测"], ["flows", "流水"], ["accounts", "人员与账户"], ["imports", "导入记录"]]
           .map(([key, label]) =>
             `<button data-act="tab" data-tab="${key}" class="${state.tab === key ? "is-active" : ""}">${label}</button>`)
           .join("")}
@@ -227,8 +227,8 @@
         带星号的脱敏对方账号只能做弱匹配，想要可靠的关系分析，得向银行调未脱敏流水。
       </div>
       ${hasData ? `<div class="case-note" style="margin-top:12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-        <span style="flex:1"><b>流水已经够了，可以出线索了。</b>可疑账户排名、共同对手方、同步归集都在「线索」页。</span>
-        <button class="btn btn-primary btn-sm" data-act="tab" data-tab="insights">看待分析的线索</button>
+        <span style="flex:1"><b>流水已经够了，可以做形态检测了。</b>扇入扇出、资金回流、过手账户等 11 条规则都在「形态检测」页。</span>
+        <button class="btn btn-primary btn-sm" data-act="tab" data-tab="insights">看形态检测</button>
       </div>` : ""}`;
   }
 
@@ -338,201 +338,236 @@
       <button class="btn btn-sm" data-act="cf-page" data-page="${state.flows.page + 1}" ${state.flows.page >= pages ? "disabled" : ""}>下一页</button>`;
   }
 
-  // ---------------------------------------------------------------- 线索
-  const GRADE_LABEL = { high: "高", mid: "中", low: "低" };
+  // ---------------------------------------------------------------- 形态检测
+  const LEVEL_CLASS = { A: "lv-a", B: "lv-b", C: "lv-c", D: "lv-d", E: "lv-e" };
+  const IDENTITY_TEXT = { account: "卡号匹配", masked: "脱敏账号 + 户名", name: "仅户名" };
 
-  function componentTable(components) {
+  const levelBadge = (level, note) =>
+    `<span class="flag lv ${LEVEL_CLASS[level] || ""}" title="${esc(note || "")}">${esc(level)} 级</span>`;
+
+  const fmtMetric = (m) => (m.unit === "分" ? money(m.value) : `${esc(m.value)}${m.unit ? " " + esc(m.unit) : ""}`);
+
+  function metricTable(metrics) {
+    if (!metrics || !metrics.length) return "";
     return `<div class="table-wrap"><table>
-      <thead><tr><th>维度</th><th class="num">取值</th><th class="num">得分</th><th>依据</th></tr></thead>
+      <thead><tr><th>指标</th><th class="num">取值</th></tr></thead>
       <tbody>
-        ${components.map((c) => `<tr>
-          <td style="white-space:nowrap">${esc(c.label)}</td>
-          <td class="num">${c.value == null ? "—" : esc(c.value) + esc(c.unit || "")}</td>
-          <td class="num" style="color:${c.points > 0 ? "var(--text)" : "var(--faint)"}">${c.points}</td>
-          <td class="evidence">${esc(c.note || "")}</td>
+        ${metrics.map((m) => `<tr>
+          <td style="white-space:nowrap">${esc(m.label)}</td>
+          <td class="num">${fmtMetric(m)}</td>
         </tr>`).join("")}
       </tbody>
     </table></div>`;
   }
 
-  function scoreRow(s, index) {
-    const grade = s.grade;
+  function cpTable(rows, title) {
+    if (!rows || !rows.length) return "";
+    return `<div class="case-sub" style="margin:10px 0 4px">${esc(title)}</div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>对手方</th><th>身份依据</th><th class="num">关联账户</th><th class="num">笔数</th><th class="num">金额</th></tr></thead>
+      <tbody>
+        ${rows.map((n) => `<tr>
+          <td>${esc(n.name || n.key)}</td>
+          <td class="case-sub">${IDENTITY_TEXT[n.level] || "仅户名"}</td>
+          <td class="num">${n.degree}</td>
+          <td class="num">${n.count}</td>
+          <td class="num">${money(n.amount)}</td>
+        </tr>`).join("")}
+      </tbody>
+    </table></div>`;
+  }
+
+  function hopTable(hops) {
+    return `<div class="table-wrap" style="margin-top:8px"><table>
+      <thead><tr><th>从</th><th>到</th><th>时间</th><th class="num">金额</th></tr></thead>
+      <tbody>${hops.map((h) => `<tr>
+        <td>${esc(h.from)}</td>
+        <td>${esc(h.to)}</td>
+        <td class="case-sub" style="white-space:nowrap">${esc(h.at)}</td>
+        <td class="num">${money(h.amount)}</td>
+      </tr>`).join("")}</tbody>
+    </table></div>`;
+  }
+
+  function passPairTable(rows) {
+    return `<div class="table-wrap" style="margin-top:8px"><table>
+      <thead><tr><th>流入时间</th><th class="num">流入</th><th>流出时间</th><th class="num">流出</th><th class="num">差额</th></tr></thead>
+      <tbody>${rows.map((p) => `<tr>
+        <td class="case-sub" style="white-space:nowrap">${esc(p.in_at)}</td>
+        <td class="num">${money(p.in_amount)}</td>
+        <td class="case-sub" style="white-space:nowrap">${esc(p.out_at)}</td>
+        <td class="num">${money(p.out_amount)}</td>
+        <td class="num">${p.diff_pct}%</td>
+      </tr>`).join("")}</tbody>
+    </table></div>`;
+  }
+
+  function detailHtml(f) {
+    const d = f.detail || {};
+    const parts = [];
+    if (d.counterparties) parts.push(cpTable(d.counterparties, "对手方"));
+    if (d.upstream) parts.push(cpTable(d.upstream, "上游：钱从这些账户来"));
+    if (d.downstream) parts.push(cpTable(d.downstream, "下游：钱往这些账户去"));
+    if (d.payees) parts.push(cpTable(d.payees, "共同收款方：两个账户都向它付款"));
+    if (d.payers) parts.push(cpTable(d.payers, "共同付款方：两个账户都从它收款"));
+    if (d.intermediates) {
+      parts.push(`<div class="case-sub" style="margin:10px 0 4px">中间账户</div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>账户</th><th class="num">笔数</th><th class="num">金额</th></tr></thead>
+        <tbody>${d.intermediates.map((m) => `<tr>
+          <td>${esc(m.label)}</td><td class="num">${m.count}</td><td class="num">${money(m.amount)}</td>
+        </tr>`).join("")}</tbody>
+      </table></div>`);
+    }
+    if (d.sources) parts.push(`<div class="case-sub" style="margin:10px 0 4px">输入账户</div><div class="case-sub">${d.sources.map(esc).join("、")}</div>`);
+    if (d.targets) parts.push(`<div class="case-sub" style="margin:10px 0 4px">输出账户</div><div class="case-sub">${d.targets.map(esc).join("、")}</div>`);
+    if (d.hops) parts.push(hopTable(d.hops));
+    if (d.pairs) parts.push(passPairTable(d.pairs));
+    return parts.join("");
+  }
+
+  const NO_TIME = "1970-01-01 00:00:00";
+
+  function findingRow(f, index) {
+    const flags = [];
+    if (f.flags && f.flags.window_degraded) flags.push('<span class="flag">只有日期精度</span>');
+    if (f.flags && f.flags.temporal_ok === false) flags.push('<span class="flag hot">时序不成立</span>');
+    if (f.flags && f.flags.truncated) flags.push('<span class="flag">枚举被截断</span>');
+    const hasTime = f.start && f.start !== NO_TIME;
+    const first = (f.accounts || [])[0];
+    const range = hasTime ? `${f.start.slice(0, 10)} ~ ${f.end.slice(0, 10)}` : "全期";
     return `<details class="ins-row">
       <summary>
         <span class="ins-rank">${index + 1}</span>
-        <span class="ins-name">${esc(s.label)}<small>${esc([s.bank, ROLE_LABEL[s.role] || ""].filter(Boolean).join(" · "))}</small></span>
-        <span class="ins-score">${s.score}<small> 分</small></span>
-        <span class="score-bar"><i class="score-${grade}" style="width:${Math.min(100, s.score)}%"></i></span>
-        <span class="grade grade-${grade}">${GRADE_LABEL[grade]}</span>
-        <span class="ins-flags">${(s.top || []).map((t) => `<span class="flag hot">${esc(t)}</span>`).join("")}</span>
+        <span class="ins-name">${esc(f.title)}<small>${esc(range)} · ${f.count} 笔</small></span>
+        <span class="ins-flags">${flags.join("")}</span>
+        <span class="flag" style="margin-left:auto">${moneyShort(f.amount)}</span>
       </summary>
       <div class="ins-detail">
-        <div class="case-sub" style="margin-bottom:8px">
-          ${s.flow_count} 笔流水 · 收入 ${money(s.in_cents)} · 支出 ${money(s.out_cents)} · ${s.cp_count} 个对手方
+        ${metricTable(f.metrics)}
+        ${detailHtml(f)}
+        ${f.note ? `<div class="case-sub" style="margin-top:8px">${esc(f.note)}</div>` : ""}
+        <div class="case-sub" style="margin-top:10px">
+          涉及 ${f.flow_id_total || f.count} 笔流水。
+          ${hasTime && first ? `<button class="btn btn-sm" data-act="show-flows" data-account="${first.id}" data-from="${esc(f.start.slice(0, 10))}" data-to="${esc(f.end.slice(0, 10))}">到流水页核对</button>` : ""}
         </div>
-        ${componentTable(s.components)}
       </div>
     </details>`;
   }
 
-  function pairRow(p, index) {
-    return `<details class="ins-row">
-      <summary>
-        <span class="ins-rank">${index + 1}</span>
-        <span class="ins-name" style="min-width:190px">${esc(p.a_label)} ↔ ${esc(p.b_label)}
-          <small>共同私人对手方 ${p.private_count} 个${p.public_count ? ` · 另有 ${p.public_count} 个平台节点已降权` : ""}</small>
-        </span>
-        <span class="ins-score">${p.score}<small> 分</small></span>
-        <span class="score-bar"><i class="score-${p.score >= 55 ? "high" : (p.score >= 30 ? "mid" : "low")}" style="width:${Math.min(100, p.score)}%"></i></span>
-        <span class="flag">共同金额 ${moneyShort(p.private_amount)}</span>
-        <span class="flag">重合度 ${p.overlap}%</span>
-      </summary>
-      <div class="ins-detail">
-        <div class="case-sub" style="margin-bottom:8px">
-          这两个账户都和下列对手方发生过交易。共同的非平台对手方越多，越值得查这个对手方是谁。
-        </div>
-        ${componentTable(p.components)}
-        <div class="table-wrap" style="margin-top:10px"><table>
-          <thead><tr><th>共同对手方</th><th>身份依据</th><th class="num">笔数</th><th class="num">金额</th></tr></thead>
-          <tbody>
-            ${p.shared.map((s) => `<tr>
-              <td>${esc(s.name || s.key)}${s.is_public ? ' <span class="flag">平台</span>' : ""}</td>
-              <td class="case-sub">${s.level === "account" ? "卡号匹配" : (s.level === "masked" ? "脱敏账号 + 户名" : "仅户名")}</td>
-              <td class="num">${s.count}</td>
-              <td class="num">${money(s.amount)}</td>
-            </tr>`).join("")}
-          </tbody>
-        </table></div>
+  function paramPanel(r) {
+    const names = Object.keys(r.params || {});
+    return `<details class="ins-param">
+      <summary>检测参数 <span class="count">共 ${names.length} 项 · 标 E 级的没有文献依据，可以自己调</span></summary>
+      <div class="param-grid">
+        ${names.map((k) => {
+          const p = r.params[k];
+          const val = r.param_values[k];
+          const isSwitch = k === "platform_words_enabled";
+          return `<div class="param-item">
+            <div class="param-head"><code>${esc(k)}</code>${levelBadge(p.level, p.level_note)}</div>
+            ${isSwitch
+              ? `<label class="case-sub"><input type="checkbox" data-param="${esc(k)}" ${val ? "checked" : ""}> 启用</label>`
+              : `<input type="number" data-param="${esc(k)}" value="${esc(val)}" step="any">`}
+            <div class="case-sub">${esc(p.desc)}</div>
+            <div class="case-sub param-src">出处：${esc(p.source)}</div>
+          </div>`;
+        }).join("")}
+      </div>
+      <div style="margin-top:12px;display:flex;gap:8px">
+        <button class="btn btn-sm btn-primary" data-act="rerun">按当前参数重新检测</button>
+        <button class="btn btn-sm" data-act="reset-params">恢复默认</button>
       </div>
     </details>`;
   }
 
-  function syncRow(g, index) {
-    const names = (ids) => ids.map((id) => {
-      const a = state.accounts.find((x) => x.id === id);
-      return a ? accountLabel(a) : `账户 ${id}`;
-    }).join("、");
-    const top = g.windows[0];
-    return `<details class="ins-row">
-      <summary>
-        <span class="ins-rank">${index + 1}</span>
-        <span class="ins-name">${esc(g.cp_name || g.cp)}
-          <small>${g.count} 笔汇入 · ${g.windows.length} 个时间窗</small>
-        </span>
-        <span class="ins-flags">
-          <span class="flag hot">${g.accounts.length} 张卡</span>
-          <span class="flag">${esc(g.mode)}</span>
-          ${g.is_public ? '<span class="flag">平台节点</span>' : ""}
-        </span>
-        <span class="flag" style="margin-left:auto">合计 ${moneyShort(g.amount)}</span>
-      </summary>
-      <div class="ins-detail">
-        <div class="case-sub" style="margin-bottom:8px">
-          ${esc(top.start)} 起，${names(top.accounts)} 在同一个时间窗内把钱汇入同一个账户。
-        </div>
-        <div class="table-wrap"><table>
-          <thead><tr><th>时间窗</th><th class="num">笔数</th><th class="num">金额</th><th>涉及账户</th></tr></thead>
-          <tbody>
-            ${g.windows.map((w) => `<tr>
-              <td style="white-space:nowrap">${esc(shortTime(w.start))} ~ ${esc(shortTime(w.end).slice(6) || shortTime(w.end))}</td>
-              <td class="num">${w.count}</td>
-              <td class="num">${money(w.amount)}</td>
-              <td class="case-sub">${esc(names(w.accounts))}</td>
-            </tr>`).join("")}
-          </tbody>
-        </table></div>
-      </div>
-    </details>`;
+  function ruleBlock(rule, rows) {
+    return `<div class="ins-block">
+      <h3>${esc(rule.id)} ${esc(rule.name)} ${levelBadge(rule.level, rule.level_note)}
+        <span class="count">${rows.length} 个实例</span></h3>
+      <p class="why"><b>判定：</b>${esc(rule.definition)}<br>
+        <b>出处：</b>${esc(rule.source)}${rule.level === "E" ? "（工程默认值，无文献依据）" : ""}
+        ${rule.note ? `<br><b>注意：</b>${esc(rule.note)}` : ""}</p>
+      ${rows.map(findingRow).join("")}
+    </div>`;
   }
 
   async function renderInsights() {
-    $("#case-panel").innerHTML = `<div class="card"><div class="case-sub">分析中，流水多时需要几秒…</div></div>`;
+    $("#case-panel").innerHTML = `<div class="card"><div class="case-sub">检测中，流水多时需要几秒…</div></div>`;
+    const qs = new URLSearchParams();
+    Object.entries(state.params || {}).forEach(([k, v]) => { if (v !== "" && v != null) qs.set(k, v); });
     let r;
     try {
-      r = await api(`/api/cases/${state.caseId}/analysis?window=${state.windowMin}`);
+      r = await api(`/api/cases/${state.caseId}/analysis?${qs.toString()}`);
     } catch (e) {
-      $("#case-panel").innerHTML = `<div class="card"><div class="case-warn">分析失败：${esc(e.message)}</div></div>`;
+      $("#case-panel").innerHTML = `<div class="card"><div class="case-warn">检测失败：${esc(e.message)}</div></div>`;
       return;
     }
     state.insights = r;
 
-    if (!r.flow_count) {
+    if (r.empty) {
       $("#case-panel").innerHTML = `<div class="card"><div class="ins-empty">
-        <b>还没有流水可分析。</b><br>导入涉案账户的流水后，这里会给出可疑账户排名、共同对手方、时间同步和内部资金链。
+        <b>${esc(r.reason || "还没有流水可检测。")}</b><br>
+        导入涉案账户的流水后，这里会按文献定义的形态逐条列出实例。
       </div></div>`;
       return;
     }
 
-    const highCount = r.scores.filter((s) => s.grade === "high").length;
-    const syncCards = new Set(r.sync.flatMap((g) => g.accounts)).size;
-    const granularityNote = r.granularity === "day"
-      ? "本案流水只有日期没有具体时刻，时间同步按「同一天」判断，精度受限。"
-      : `时间同步按 ${r.window_min} 分钟窗口计算。`;
+    const hit = r.rules.filter((x) => x.count > 0);
+    const miss = r.rules.filter((x) => !x.count);
 
     $("#case-panel").innerHTML = `
       <div class="case-note" style="margin-bottom:14px">
-        <b>这些是线索，不是结论。</b>所有分值由流水统计得出，只表示关联强度与异常程度，
-        不构成对任何人的定性。判断之前请回到原始流水核对具体笔数——每条依据后面都标了笔数和金额。
-        平台类对手方（外卖、银行、支付通道）已统一降权，它们出现在任何两个人的账单里都不奇怪。
+        <b>这些是线索，不是结论。</b>${esc(r.disclaimer)}
       </div>
 
       <div class="case-kpi">
-        <div class="kpi"><label>可疑度偏高</label><b class="out">${highCount}</b><small>共 ${r.scores.length} 张卡</small></div>
-        <div class="kpi"><label>共同对手方</label><b>${r.pairs.length}</b><small>账户两两组合</small></div>
-        <div class="kpi"><label>同步归集</label><b>${r.sync.length}</b><small>涉及 ${syncCards} 张卡</small></div>
-        <div class="kpi"><label>内部转账</label><b>${r.internal.length}</b><small>案件内账户之间</small></div>
-        <div class="kpi"><label>对手方总数</label><b>${r.counterparty_count}</b><small>平台节点 ${r.public_nodes.length} 个</small></div>
+        <div class="kpi"><label>流水</label><b>${r.flow_count}</b><small>${r.account_count} 个账户</small></div>
+        <div class="kpi"><label>对手方</label><b>${r.counterparty_count}</b><small>去重后</small></div>
+        <div class="kpi"><label>内部转账</label><b>${r.internal_edge_count}</b><small>案件账户之间</small></div>
+        <div class="kpi"><label>命中规则</label><b class="out">${hit.length}</b><small>共 ${r.rules.length} 条</small></div>
       </div>
 
-      <div class="ins-block">
-        <h3>① 可疑账户排名 <span class="count">按异常程度排序，点开看每个分值怎么来的</span></h3>
-        <p class="why">过账强度、即时转出、对手方广度、夜间交易、整数金额、小额高频、敏感备注七个维度相加，满分 100。
-          流入不足 10 笔的账户会按比例打折——3 笔全过账，不足以说明什么。</p>
-        ${r.scores.map(scoreRow).join("")}
-      </div>
+      ${r.date_only_accounts.length ? `<div class="case-note" style="margin-bottom:14px">
+        <b>部分账户的流水只有日期没有具体时刻：</b>${r.date_only_accounts.map(esc).join("、")}。
+        涉及它们的窗口不足一天时已退到「同日」，并标了「只有日期精度」。
+      </div>` : ""}
 
-      <div class="ins-block">
-        <h3>② 共同对手方 <span class="count">两个账户都和谁交易</span></h3>
-        <p class="why">两个互不相干的人，钱都打给同一个私人账户，这个账户就值得查是谁的。
-          打分由「共同私人对手方数量 + 共同金额 + 重合度」构成，数量权重最高：一个共同账户可能是巧合，三个不是。</p>
-        ${r.pairs.length
-          ? r.pairs.slice(0, 12).map(pairRow).join("")
-          : `<div class="ins-empty">本案的账户之间没有共同的非平台对手方。<br>要么这些卡确实各干各的，要么需要补调更多账户的流水。</div>`}
-      </div>
+      ${paramPanel(r)}
 
-      <div class="ins-block">
-        <h3>③ 时间同步 <span class="count">多张卡在同一时间窗汇入同一账户</span></h3>
-        <p class="why">同一时刻、同一去向、不同来源——水房和跑分最典型的形态。${esc(granularityNote)}</p>
-        ${r.sync.length
-          ? r.sync.map(syncRow).join("")
-          : `<div class="ins-empty">没有发现多张卡在同一时间窗汇入同一账户。<br>${r.granularity === "day" ? "本案只有日期精度，同日发生不算强信号。" : "也可以把窗口放宽到 180 分钟再试一次。"}</div>`}
-      </div>
+      ${hit.map((rule) => ruleBlock(rule, r.findings[rule.id] || [])).join("")}
 
-      <div class="ins-block">
-        <h3>④ 内部资金链 <span class="count">案件账户之间的直接转账</span></h3>
-        <p class="why">这一项最硬：流水上明确写着从这张卡到了那张卡，不需要推断。它通常决定谁是上游、谁是过桥。</p>
-        ${r.internal.length ? `<div class="table-wrap"><table>
-          <thead><tr><th>从</th><th>到</th><th class="num">笔数</th><th class="num">金额</th><th>首次</th><th>最近</th></tr></thead>
-          <tbody>
-            ${r.internal.map((e) => `<tr>
-              <td>${esc(e.from_label)}</td>
-              <td>${esc(e.to_label)}</td>
-              <td class="num">${e.count}</td>
-              <td class="num">${money(e.amount)}</td>
-              <td class="case-sub">${esc(shortTime(e.first))}</td>
-              <td class="case-sub">${esc(shortTime(e.last))}</td>
-            </tr>`).join("")}
-          </tbody>
-        </table></div>` : `<div class="ins-empty">没有发现案件账户之间的直接转账记录。<br>如果确有内部调动，可能是对方账号被脱敏，无法匹配到具体卡号。</div>`}
-      </div>
-
-      ${r.public_nodes.length ? `<div class="ins-block">
-        <h3>⑤ 已降权的公共节点 <span class="count">这些不是线索，是噪音源</span></h3>
-        <p class="why">它们和多个账户发生交易是常态，不能作为关联证据。列出来是为了让你知道哪些「共同对手方」被排除了。</p>
+      ${miss.length ? `<div class="ins-block">
+        <h3>未命中的规则 <span class="count">${miss.length} 条</span></h3>
+        <p class="why">没有检出实例不代表没有这种形态——内部边靠对方账号精确匹配，脱敏账号匹配不上。</p>
         <div class="ins-flags">
-          ${r.public_nodes.map((n) => `<span class="flag">${esc(n.name || n.key)} · ${n.degree} 卡</span>`).join("")}
+          ${miss.map((x) => `<span class="flag" title="${esc(x.definition)}">${esc(x.id)} ${esc(x.name)}</span>`).join("")}
         </div>
       </div>` : ""}
+
+      ${r.hub_nodes.length ? `<div class="ins-block">
+        <h3>枢纽节点 <span class="count">这些不是线索，是噪音源</span></h3>
+        <p class="why">它们和多个账户交易是常态，已从「共同对手方」里排除。列出来是为了让你知道排除了谁。</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>对手方</th><th>排除原因</th><th class="num">关联账户</th><th class="num">笔数</th><th class="num">金额</th></tr></thead>
+          <tbody>
+            ${r.hub_nodes.map((n) => `<tr>
+              <td>${esc(n.name || n.key)}</td>
+              <td class="case-sub">${esc(n.reason)}</td>
+              <td class="num">${n.degree}</td>
+              <td class="num">${n.count}</td>
+              <td class="num">${money(n.amount)}</td>
+            </tr>`).join("")}
+          </tbody>
+        </table></div>
+      </div>` : ""}
+
+      <div class="ins-block">
+        <h3>这套检测做不到什么</h3>
+        <ul class="ins-limits">
+          ${(r.limits || []).map((t) => `<li>${esc(t)}</li>`).join("")}
+        </ul>
+      </div>
     `;
   }
 
@@ -910,6 +945,31 @@
         $$(".case-tabs button").forEach((b) => b.classList.toggle("is-active", b === target));
         syncUrl();
         return renderPanel();
+      }
+
+      if (act === "rerun") {
+        const next = {};
+        $$("#case-panel [data-param]").forEach((el) => {
+          next[el.dataset.param] = el.type === "checkbox" ? (el.checked ? 1 : 0) : el.value;
+        });
+        state.params = next;
+        return renderInsights();
+      }
+      if (act === "reset-params") {
+        state.params = {};
+        return renderInsights();
+      }
+      if (act === "show-flows") {
+        state.filters = {
+          account_id: target.dataset.account || "",
+          direction: "", keyword: "",
+          date_from: target.dataset.from || "",
+          date_to: target.dataset.to || "",
+        };
+        state.flows.page = 1;
+        state.tab = "flows";
+        renderWork();
+        return syncUrl();
       }
 
       if (act === "cf-reset") {

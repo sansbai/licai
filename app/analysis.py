@@ -1,52 +1,200 @@
-"""案件资金分析：把几十万条流水压成一份能看的线索清单。
+"""案件资金形态检测。
 
-三条原则，写死在代码里，因为它们是这套工具能不能被用于办案的前提：
+**唯一依据是 `docs/research/detection-rules.md`。** 代码里每条规则对应文档里的一个编号，
+每个参数在 `PARAMS` 里带出处等级。改规则先改文档，改完再改这里。
 
-1. **只做统计与图计算，不下定性结论。** 输出「这个账户值得看」和「凭什么」，
-   不输出「这个人是同伙」。定性是人的事，工具越界就是错案源头。
-2. **每个分数都要能被追问。** 所有分值附带支撑它的笔数和金额，办案时能指着
-   某一笔说「因为这条」，而不是「系统说它可疑」。
-3. **公共节点必须降权。** 外卖平台、财付通、支付宝这类节点几乎和每个人都交易，
-   不降权的话任意两个账户都「高度重合」，输出的线索全是噪音——这一条决定
-   共同对手方这个功能到底能不能用。
+三条硬约束（对应规范 0.2），写死在代码里：
 
-依赖只有标准库。案件数据不出本机，也就不该引入任何需要联网的东西。
+1. **不打分、不做跨形态加权。** 综述里查不到任何跨形态加权的依据，所以只按形态分组，
+   组内按涉及金额降序。**没有「可疑度」这个数**——上一版的七维加权总分就是因此作废的。
+2. **不输出「同伙」。** Altman et al. 2023 §3.2 的原文前提是「同一实控人控制全部参与账户」，
+   输出一律表述为「同一控制人 / 同一资金链路的可能性」。
+3. **每个实例都能回到原始流水。** 笔数、金额、时间范围、流水 id 全部随实例返回。
+
+依赖只有标准库：案件数据不出本机，不该引入任何需要联网的东西。
 """
 from __future__ import annotations
 
+import bisect
 import datetime
-import math
 
 from . import case_db
 
-# 同刻汇入的时间窗（分钟）。真实案件中水房归集通常在几十分钟内完成。
-SYNC_WINDOW_MIN = 60
-# 快进快出的判定：流入后多久内转出算「过账」
-PASS_THROUGH_HOURS = 24
-# 即时转出：更严格的窗口，单独作为一个信号
-FAST_OUT_MIN = 60
-# 对手方关联到多少张卡以上，才可能是公共节点
-PUBLIC_MIN_DEGREE = 3
-# 平台类对手方：名字命中就算公共节点，不看关联了几张卡。
-# 只靠度数判断在小案子里会失灵——3 张卡的案子里，美团只连了 2 张，度数为 2，
-# 但它显然不是「两个人之间的私人通道」。这类节点必须无条件降权。
+# --------------------------------------------------------------------------- 参数
+
+# level: A 同行评议论文 / B 预印本 / C 监管文件 / D 实务文章 / E 工程默认值（无文献依据）
+# 等级 E 的参数全部可配置，界面必须标「未经文献验证」。
+PARAMS: dict[str, dict] = {
+    "window_hours": {
+        "value": 24, "level": "E",
+        "source": "Altman et al. 2023 附录 GFP 配置「1 天」",
+        "desc": "一般形态的时间窗。原文是 IBM 工程默认值，不是验证过的阈值",
+    },
+    "scatter_gather_window_hours": {
+        "value": 6, "level": "E",
+        "source": "Altman et al. 2023 附录 GFP 配置「scatter-gather 用 6 小时」",
+        "desc": "分散-聚集专用窗口",
+    },
+    "fan_k": {
+        "value": 2, "level": "A",
+        "source": "Altman et al. 2023 §3.2「at least k ≥ 2 different vertices」",
+        "desc": "扇入/扇出的最小不同对手数。k=2 是文献定义的最小值，会产生大量低强度实例",
+    },
+    "cycle_min_len": {
+        "value": 3, "level": "A",
+        "source": "Starnini et al. 2021 Problem 1「at least 3 nodes」",
+        "desc": "环的最小节点数",
+    },
+    "cycle_max_len": {
+        "value": 10, "level": "E",
+        "source": "Altman et al. 2023 GFP「simple cycles of length up to 10」",
+        "desc": "环的最大节点数，工程默认值",
+    },
+    "motif_max_accounts": {
+        "value": 20, "level": "A",
+        "source": "Starnini et al. 2021「less than 20 in total」",
+        "desc": "单个形态实例涉及的账户上限",
+    },
+    "zero_out_ratio": {
+        "value": 0.05, "level": "E",
+        "source": "人民银行《可疑交易类型和识别点对照表》给的是「余额与日交易额 1‰-4‰」，未给判定阈值",
+        "desc": "中间账户过手：|流入−流出| / 流入 ≤ ratio",
+    },
+    "pass_through_similarity": {
+        "value": 0.99, "level": "B",
+        "source": "Climaco 2026, arXiv:2609.20737「99% similarity tolerance」（预印本，以太坊场景）",
+        "desc": "进出金额配对的相似度下限",
+    },
+    "hub_degree_ratio": {
+        "value": 0.5, "level": "E",
+        "source": "Starnini et al. 2021 用绝对值 50（3100 万账户网络）。小案件里绝对值永不触发，"
+                  "本项目按案件规模折算为比例——这个折算是工程决定，不是文献结论",
+        "desc": "对手方关联的案件账户数 ≥ 案件账户数 × ratio 时判为枢纽节点",
+    },
+    "hub_min_degree": {
+        "value": 3, "level": "E",
+        "source": "无。Starnini et al. 2021 的 50 来自 3100 万账户网络，不能直接搬到十几张卡的案件里",
+        "desc": "枢纽节点的绝对下限。比例阈值在小案件里会失灵——3 个账户时，"
+                "任意两个账户共享的对手方都会被判成枢纽，共同对手方规则直接失效",
+    },
+    "large_amount_natural_cents": {
+        "value": 50_000_000, "level": "C",
+        "source": "人民银行令〔2016〕第3号第五条（三）自然人境内款项划转 50 万元",
+        "desc": "单日单边累计达到该金额即报告",
+    },
+    "platform_words_enabled": {
+        "value": 1, "level": "E",
+        "source": "无。平台名清单是经验清单，没有任何文献依据",
+        "desc": "命中平台名清单的对手方也判为枢纽节点。设为 0 可关闭",
+    },
+}
+
+# 平台名清单。**没有任何文献依据**，是经验清单（规范 R11）。
 PLATFORM_WORDS = (
     "美团", "饿了么", "大众点评", "财付通", "支付宝", "微信", "京东", "淘宝", "天猫",
     "拼多多", "抖音", "快手", "滴滴", "高德", "携程", "12306", "中国移动", "中国联通",
     "中国电信", "国家电网", "中石化", "中石油", "银联", "网联", "银行", "保险", "证券",
     "医院", "学院", "大学", "学校", "税务", "社保", "公积金", "物业", "电力", "水务",
 )
-# 公共节点的权重折扣。它们是背景噪音，不该成为「两个人有关系」的证据。
-PUBLIC_DISCOUNT = 0.25
-# 备注里的敏感词，帮信、跑分案件的高频词
-SENSITIVE_WORDS = ("佣金", "好处费", "租金", "刷单", "跑分", "代付", "兼职",
-                   "日结", "返利", "提成", "服务费", "手续费", "押金", "保证金")
+
+# 规则注册表。随接口返回，前端直接显示引用和等级。
+RULES: list[dict] = [
+    {
+        "id": "R1", "name": "扇出 fan-out", "level": "A",
+        "source": "Altman et al. 2023 §3.2",
+        "definition": "账户 v 在时间窗内向 ≥ k 个不同下游对手转出",
+        "note": "k=2 是文献定义的最小值。实际使用建议调高，否则低强度实例会淹没清单。",
+    },
+    {
+        "id": "R2", "name": "扇入 fan-in", "level": "A",
+        "source": "Altman et al. 2023 §3.2",
+        "definition": "账户 v 在时间窗内从 ≥ k 个不同上游对手转入",
+        "note": "央行电诈通知附件 1 第(二)项「资金分散转入、集中转出」在结构上就是 R2 接 R1。",
+    },
+    {
+        "id": "R3", "name": "聚集-分散 gather-scatter", "level": "A",
+        "source": "Altman et al. 2023 §3.2",
+        "definition": "同一账户在同一时间窗内同时满足扇入与扇出",
+        "note": "中间账户最典型的形态：钱从多处来，往多处去。",
+    },
+    {
+        "id": "R4", "name": "分散-聚集 scatter-gather", "level": "A",
+        "source": "Altman et al. 2023 §3.2；时序约束见 SMoTeF (Shadrooh & Nørvåg 2024)",
+        "definition": "v 扇出到中间集合 M、M 扇入到 u，|M| ≥ 2，且 M→u 晚于 v→M",
+        "note": "中间层必须是案件账户——对手方的流出未知，无法确认它把钱转给了 u。",
+    },
+    {
+        "id": "R5", "name": "资金回流 cycle", "level": "A",
+        "source": "Altman et al. 2023 §3.2（拓扑定义）；GFP「simple cycles of length up to 10」",
+        "definition": "案件账户之间存在有向简单环，且存在起点使沿环时间非递减",
+        "note": "拓扑成环但时序不成立的单独标记——真实数据里伪环非常多。",
+    },
+    {
+        "id": "R6", "name": "二部 bipartite", "level": "A",
+        "source": "Altman et al. 2023 §3.2",
+        "definition": "一组输入账户 S 向一组输出账户 T 转移资金，|S| ≥ 2、|T| ≥ 2、S ∩ T = ∅",
+        "note": "原文未要求完全二部。本实现取以某条边为核心的极大二部结构，形式化是本项目决定。",
+    },
+    {
+        "id": "R7", "name": "多层转手 stack", "level": "E",
+        "source": "Altman et al. 2023 §3.2 只说「多加一层二部」，未给判定条件",
+        "definition": "内部图上长度 ≥ 3 条边的有向简单路径，且每个中间节点满足 R8 过手特征",
+        "note": "形式化是本项目决定，等级 E。",
+    },
+    {
+        "id": "R8", "name": "中间账户过手 zero-out", "level": "A",
+        "source": "CubeFlow (Sun et al. 2021) 定性定义；人民银行《可疑交易类型和识别点对照表》监管口径",
+        "definition": "时间窗内 |流入 − 流出| / 流入 ≤ zero_out_ratio",
+        "note": "监管文件给了 1‰-4‰ 的余额区间但没给判定阈值，所以 ratio 是工程默认值。"
+                "实例里同时给出实际比值，请对着监管区间自己判断。",
+    },
+    {
+        "id": "R9", "name": "进出金额配对 pass-through", "level": "B",
+        "source": "Climaco 2026, arXiv:2609.20737（预印本，以太坊场景）；"
+                  "实务对应义乌市检察院 AFTER 模型 F 步「相同金额的快进快出」",
+        "definition": "流出晚于流入，且 |出 − 入| / 入 ≤ 1 − pass_through_similarity",
+        "note": "本实现是贪心配对，原文用 Edmonds blossom 求最优匹配，不保证结果一致。",
+    },
+    {
+        "id": "R11", "name": "共同对手方", "level": "D",
+        "source": "义乌市检察院「两卡」犯罪 AFTER 数字监督模型 E 步（检察实务文章，非同行评议）",
+        "definition": "两个案件账户共同的对手方集合，分共同收款方与共同付款方两类",
+        "note": "枢纽节点（关联账户数超阈值、或命中平台名清单）单独列出、不计入共同数。"
+                "平台名清单没有任何文献依据。",
+    },
+    {
+        "id": "R12", "name": "大额交易监测", "level": "C",
+        "source": "人民银行令〔2016〕第3号第五条",
+        "definition": "按账户、按日、按方向单边累计达到 50 万元",
+        "note": "这是报告门槛不是可疑特征——达到门槛只说明银行要报大额交易报告。",
+    },
+]
+
+_LEVEL_NOTE = {
+    "A": "同行评议论文",
+    "B": "预印本，未同行评议",
+    "C": "监管文件，非论文",
+    "D": "实务文章，非同行评议",
+    "E": "工程默认值，无文献依据",
+}
+
+
+def resolve_params(overrides: dict | None = None) -> tuple[dict, dict]:
+    """返回 (取值, 元信息)。元信息带 level 和 source，前端要显示。"""
+    values = {k: v["value"] for k, v in PARAMS.items()}
+    for key, val in (overrides or {}).items():
+        if key in values and val is not None:
+            values[key] = type(values[key])(val) if not isinstance(val, bool) else val
+    return values, {
+        k: {**PARAMS[k], "level_note": _LEVEL_NOTE[PARAMS[k]["level"]]}
+        for k in PARAMS
+    }
 
 
 # --------------------------------------------------------------------------- 读取
 
 def _cp_key(flow: dict) -> tuple[str, str]:
-    """对手方身份键与可靠度。和 case_repo.cp_key_sql 必须保持同一口径。"""
+    """对手方身份键与可靠度。强账号 → 脱敏账号+户名 → 户名，三级降级。"""
     if flow["counterparty_account"]:
         return flow["counterparty_account"], "account"
     if flow["counterparty_masked"]:
@@ -62,7 +210,6 @@ def _parse_time(text: str) -> datetime.datetime | None:
 
 
 def load_case(case_id: int) -> dict:
-    """一次性把案件读进内存。10 万条约 50MB，比逐条查库快两个数量级。"""
     with case_db.get_conn() as conn:
         accounts = conn.execute(
             """SELECT a.id, a.account_no, a.kind, a.bank, a.holder,
@@ -76,7 +223,7 @@ def load_case(case_id: int) -> dict:
         flows = conn.execute(
             """SELECT id, account_id, occurred_at, direction, amount_cents,
                       counterparty, counterparty_alias, counterparty_account,
-                      counterparty_masked, summary, is_refund, status
+                      counterparty_masked, is_refund
                FROM flows WHERE case_id = ? ORDER BY occurred_at, id""",
             (case_id,),
         ).fetchall()
@@ -89,475 +236,940 @@ def account_label(account: dict) -> str:
     return f"{name}·{tail}" if tail else name
 
 
-# --------------------------------------------------------------------------- 时间粒度
+# --------------------------------------------------------------------------- 建图
 
-def _date_only_accounts(flows: list[dict]) -> set[int]:
-    """哪些账户的流水只有日期、没有时分秒。
+class Graph:
+    """有向交易图。案件账户双向已知，对手方只知道和案件账户之间的边。"""
 
-    银行导出的流水经常是这样，微信支付宝有完整时间。混在一个案子里的时候，
-    按整案统一口径判断会出错：银行那一侧的「0 点」不是半夜交易，也不该按分钟
-    去和微信的流水对齐。所以口径必须按账户区分。
-    """
-    stats: dict[int, list[int]] = {}
-    for f in flows:
-        row = stats.setdefault(f["account_id"], [0, 0])
-        row[1] += 1
-        if len(f["occurred_at"]) >= 19 and f["occurred_at"][11:19] == "00:00:00":
-            row[0] += 1
-    return {aid for aid, (zero, total) in stats.items() if total and zero > total * 0.5}
-
-
-# --------------------------------------------------------------------------- 聚合
-
-def _build(accounts: list[dict], flows: list[dict],
-           date_only: set[int] | None = None) -> tuple[dict, dict]:
-    date_only = date_only or set()
-    by_cp: dict[str, dict] = {}
-    by_acct: dict[int, dict] = {}
-
-    for a in accounts:
-        by_acct[a["id"]] = {
-            "id": a["id"], "label": account_label(a), "account_no": a.get("account_no") or "",
-            "holder": a.get("holder") or "", "bank": a.get("bank") or "",
-            "kind": a.get("kind") or "", "role": a.get("role") or "unknown",
-            "in_count": 0, "out_count": 0, "in_cents": 0, "out_cents": 0,
-            "cps": set(), "night": 0, "round": 0, "sensitive": 0,
-            "small_in": 0, "inflows": [], "outflows": [], "days": set(),
+    def __init__(self, accounts: list[dict], flows: list[dict]):
+        self.accounts = {a["id"]: a for a in accounts}
+        self.labels = {a["id"]: account_label(a) for a in accounts}
+        self.account_nos = {
+            (a.get("account_no") or ""): a["id"] for a in accounts if a.get("account_no")
         }
 
-    for f in flows:
-        key, level = _cp_key(f)
-        if key:
-            node = by_cp.get(key)
-            if node is None:
-                node = by_cp[key] = {
+        # 外部边：案件账户 → 对手方，按方向分开
+        self.out_by_acct: dict[int, list[tuple]] = {a["id"]: [] for a in accounts}
+        self.in_by_acct: dict[int, list[tuple]] = {a["id"]: [] for a in accounts}
+        # 内部边：案件账户 → 案件账户
+        self.internal_out: dict[int, dict[int, list[tuple]]] = {a["id"]: {} for a in accounts}
+        self.internal_in: dict[int, dict[int, list[tuple]]] = {a["id"]: {} for a in accounts}
+        self.internal_nodes: dict[str, dict] = {}
+        self.counterparties: dict[str, dict] = {}
+        self.date_only: set[int] = set()
+        self.skipped_time = 0
+        self.flow_count = 0
+        self.internal_edge_count = 0
+
+        self._build(flows)
+
+    def _build(self, flows: list[dict]) -> None:
+        time_stats: dict[int, list[int]] = {}
+        for f in flows:
+            if f["is_refund"]:
+                continue  # 退款是资金回退，不是资金流转
+            self.flow_count += 1
+            aid = f["account_id"]
+            if aid not in self.accounts:
+                continue
+            ts = _parse_time(f["occurred_at"])
+            if ts is None:
+                self.skipped_time += 1
+                continue
+            row = time_stats.setdefault(aid, [0, 0])
+            row[1] += 1
+            if f["occurred_at"][11:19] == "00:00:00":
+                row[0] += 1
+
+            amount = f["amount_cents"]
+
+            # 先判内部边：对方账号精确命中另一个案件账户。
+            # 案件账户之间的转账不进对手方集合——它们已经由 R4/R5/R6/R7 覆盖，
+            # 而 R11（AFTER 模型 E 步）要找的是案外的组织者。
+            target = self.account_nos.get(f["counterparty_account"] or "")
+            if target and target != aid and f["direction"] in ("expense", "income"):
+                src, dst = (aid, target) if f["direction"] == "expense" else (target, aid)
+                edge = (ts, amount, f["id"])
+                self.internal_out[src].setdefault(dst, []).append(edge)
+                self.internal_in[dst].setdefault(src, []).append(edge)
+                self.internal_edge_count += 1
+                # 扇入扇出仍要算上内部账户——它同样是图里的顶点，不算就漏了。
+                # 键用 acct: 前缀和外部对手方区分，node() 负责翻译成账户名。
+                for key, holder in ((f"acct:{dst}", src), (f"acct:{src}", dst)):
+                    slot = self.internal_nodes.setdefault(
+                        key, {"count": 0, "amount": 0, "accounts": set()})
+                    slot["count"] += 1
+                    slot["amount"] += amount
+                    slot["accounts"].add(holder)
+                self.out_by_acct[src].append((ts, f"acct:{dst}", amount, f["id"]))
+                self.in_by_acct[dst].append((ts, f"acct:{src}", amount, f["id"]))
+                continue
+
+            key, level = _cp_key(f)
+            node = self.counterparties.get(key)
+            if key and node is None:
+                node = self.counterparties[key] = {
                     "key": key, "level": level,
-                    "name": f["counterparty"] or (f["counterparty_masked"] or ""),
+                    "name": f["counterparty"] or f["counterparty_masked"] or key,
                     "alias": f["counterparty_alias"] or "",
-                    "accounts": set(), "count": 0, "in_cents": 0, "out_cents": 0,
-                    "first": f["occurred_at"], "last": f["occurred_at"],
+                    "accounts": set(), "count": 0, "amount": 0,
+                    "payers": set(), "payees": set(),
                 }
-            node["count"] += 1
-            node["accounts"].add(f["account_id"])
-            if f["direction"] == "income":
-                node["in_cents"] += f["amount_cents"]  # 钱从案件账户流向对手方
-            elif f["direction"] == "expense":
-                node["out_cents"] += f["amount_cents"]
-            if f["occurred_at"] < node["first"]:
-                node["first"] = f["occurred_at"]
-            if f["occurred_at"] > node["last"]:
-                node["last"] = f["occurred_at"]
-            stat = by_acct.get(f["account_id"])
-            if stat is not None:
-                stat["cps"].add(key)
+            if node is not None:
+                node["count"] += 1
+                node["amount"] += amount
+                node["accounts"].add(aid)
+                if f["direction"] == "expense":
+                    node["payers"].add(aid)   # 案件账户向它付款
+                elif f["direction"] == "income":
+                    node["payees"].add(aid)   # 案件账户从它收款
 
-        stat = by_acct.get(f["account_id"])
-        if stat is None:
-            continue
-        amount = f["amount_cents"]
-        stat["days"].add(f["occurred_at"][:10])
-        ts = _parse_time(f["occurred_at"])
-        if f["direction"] == "income" and not f["is_refund"]:
-            stat["in_count"] += 1
-            stat["in_cents"] += amount
-            if ts:
-                stat["inflows"].append((ts, amount, f))
-            if amount <= 50000:
-                stat["small_in"] += 1
-        elif f["direction"] == "expense" and not f["is_refund"]:
-            stat["out_count"] += 1
-            stat["out_cents"] += amount
-            if ts:
-                stat["outflows"].append((ts, amount, f))
-        if (ts and ts.hour < 6 and ts.strftime("%H:%M:%S") != "00:00:00"
-                and f["account_id"] not in date_only):
-            stat["night"] += 1
-        if amount >= 10000 and amount % 10000 == 0:
-            stat["round"] += 1
-        text = f"{f['summary'] or ''}{f['counterparty'] or ''}"
-        if any(word in text for word in SENSITIVE_WORDS):
-            stat["sensitive"] += 1
+            if f["direction"] == "expense":
+                self.out_by_acct[aid].append((ts, key, amount, f["id"]))
+            elif f["direction"] == "income":
+                self.in_by_acct[aid].append((ts, key, amount, f["id"]))
 
-    return by_cp, by_acct
+        for aid, (zero, total) in time_stats.items():
+            if total and zero > total * 0.5:
+                self.date_only.add(aid)
+
+        for seq in self.out_by_acct.values():
+            seq.sort(key=lambda x: x[0])
+        for seq in self.in_by_acct.values():
+            seq.sort(key=lambda x: x[0])
+        for table in (self.internal_out, self.internal_in):
+            for mapping in table.values():
+                for seq in mapping.values():
+                    seq.sort(key=lambda x: x[0])
+
+    # -- 时间窗 ---------------------------------------------------------------
+
+    def window_for(self, account_ids, hours: float) -> tuple[datetime.timedelta, bool]:
+        """涉及只有日期的账户且窗口不足一天时，退到「同日」并标记。
+
+        拿 00:00:00 去和真实时分秒算小时差，只会算出假形态。
+        """
+        if hours < 24 and any(aid in self.date_only for aid in account_ids):
+            return datetime.timedelta(days=1), True
+        return datetime.timedelta(hours=hours), False
+
+    def node(self, key: str) -> dict:
+        if key.startswith("acct:"):
+            aid = int(key[5:])
+            slot = self.internal_nodes.get(key, {})
+            return {
+                "key": key, "name": self.labels.get(aid, f"账户 {aid}"),
+                "level": "account", "count": slot.get("count", 0),
+                "amount": slot.get("amount", 0),
+                "degree": len(slot.get("accounts", ())),
+            }
+        n = self.counterparties.get(key, {})
+        return {
+            "key": key, "name": n.get("name", key), "level": n.get("level", "name"),
+            "count": n.get("count", 0), "amount": n.get("amount", 0),
+            "degree": len(n.get("accounts", ())),
+        }
 
 
-def _is_platform(name: str) -> bool:
-    return any(word in (name or "") for word in PLATFORM_WORDS)
+def _finding(rule: str, title: str, *, accounts: list[int], graph: Graph,
+             start: datetime.datetime, end: datetime.datetime,
+             count: int, amount: int, flow_ids: list[int],
+             metrics: list[dict], detail: dict | None = None,
+             flags: dict | None = None, note: str = "") -> dict:
+    return {
+        "rule": rule,
+        "title": title,
+        "accounts": [{"id": aid, "label": graph.labels.get(aid, f"账户 {aid}")} for aid in accounts],
+        "start": start.strftime("%Y-%m-%d %H:%M:%S"),
+        "end": end.strftime("%Y-%m-%d %H:%M:%S"),
+        "count": count,
+        "amount": amount,
+        "flow_ids": flow_ids[:200],
+        "flow_id_total": len(flow_ids),
+        "metrics": metrics,
+        "detail": detail or {},
+        "flags": flags or {},
+        "note": note,
+    }
 
 
-def _public_nodes(by_cp: dict, account_count: int) -> dict[str, float]:
-    """算对手方的「公共程度」并给出降权系数。
+def _span(items: list[tuple]) -> tuple[datetime.datetime, datetime.datetime]:
+    return items[0][0], items[-1][0]
 
-    两条判断并用：
-    - 名字命中平台词（美团、银行、中国移动）→ 直接算公共节点。这类节点在
-      任何两个人的账单里都会出现，和信息量无关。
-    - 关联卡数达到案件账户总数的一半以上且至少 3 张 → 数据驱动地算公共节点。
-      有些私人账户被拿来当收款码，实际是半个平台，名字看不出来，只能靠度数发现。
 
-    权重本身用 IDF：连的卡越多，说明「这两个人有关联」的能力越弱。
+# --------------------------------------------------------------------------- R1 / R2 扇出扇入
+
+def _fan_windows(seq: list[tuple], window: datetime.timedelta, k: int) -> list[tuple[int, int]]:
+    """贪心取不重叠窗口：窗口内不同对手数 ≥ k。
+
+    双指针，摊还 O(n)。不重叠是为了避免同一段活动被反复报告。
     """
-    weights: dict[str, float] = {}
-    total = max(1, account_count)
-    for key, node in by_cp.items():
-        degree = len(node["accounts"])
-        node["degree"] = degree
-        platform = _is_platform(node["name"])
-        wide = degree >= PUBLIC_MIN_DEGREE and degree >= total * 0.5
-        node["is_public"] = bool(platform or wide)
-        weight = math.log(1 + total / (1 + degree))
-        if node["is_public"]:
-            weight *= PUBLIC_DISCOUNT
-        weights[key] = weight
-    return weights
+    n = len(seq)
+    spans: list[tuple[int, int]] = []
+    i = j = 0
+    counter: dict[str, int] = {}
+    distinct = 0
+    while i < n:
+        limit = seq[i][0] + window
+        while j < n and seq[j][0] <= limit:
+            key = seq[j][1]
+            if not counter.get(key):
+                distinct += 1
+            counter[key] = counter.get(key, 0) + 1
+            j += 1
+        if distinct >= k:
+            spans.append((i, j - 1))
+            counter.clear()
+            distinct = 0
+            i = j
+        else:
+            key = seq[i][1]
+            counter[key] -= 1
+            if counter[key] == 0:
+                distinct -= 1
+            i += 1
+    return spans
 
 
-# --------------------------------------------------------------------------- 线索 1：共同对手方
+def _window_counterparties(graph: Graph, items: list[tuple]) -> list[dict]:
+    """按窗口内的实际笔数和金额统计对手方。
 
-def _common_counterparties(by_cp: dict, by_acct: dict, accounts: list[dict],
-                           weights: dict[str, float], limit: int = 30) -> list[dict]:
-    """两个涉案账户共同和谁交易。
-
-    这是「同伙」最直接的资金证据：两个互不相干的人，钱都打给同一个私人账户，
-    而且这个账户不是平台，那就值得查这个账户是谁的。
-
-    打分刻意不用相似度。相似度（Jaccard 之类）会被「交易面」稀释——一个跑分卡
-    有 40 个上下游客户，和谁的重合度都不超过 5%，但这恰恰是最该看的那种卡。
-    所以这里用三个可解释的分量，加总 100：
-      共同私人对手方数量（55）+ 共同金额量级（25）+ 重合度（20）
-    数量最硬：一个共同的私人账户可能是巧合，三个就不是了。
+    不能直接用节点的全期累计——那会把别的窗口的钱也算进来，
+    明细表加起来对不上实例总额，办案的人一核对就发现对不上。
     """
-    pairs: dict[tuple[int, int], list[str]] = {}
-    for key, node in by_cp.items():
-        linked = sorted(node["accounts"])
-        if len(linked) < 2:
-            continue
-        for i in range(len(linked)):
-            for j in range(i + 1, len(linked)):
-                pairs.setdefault((linked[i], linked[j]), []).append(key)
-
-    labels = {a["id"]: account_label(a) for a in accounts}
-    out = []
-    for (a_id, b_id), keys in pairs.items():
-        cps_a = by_acct.get(a_id, {}).get("cps", set())
-        cps_b = by_acct.get(b_id, {}).get("cps", set())
-        union_w = sum(weights.get(k, 0) for k in (cps_a | cps_b)) or 1.0
-        inter_w = sum(weights.get(k, 0) for k in keys)
-        overlap = inter_w / union_w
-
-        private = [k for k in keys if not by_cp[k].get("is_public")]
-        private_amount = sum(by_cp[k]["in_cents"] + by_cp[k]["out_cents"] for k in private)
-        n = len(private)
-        points_private = min(55.0, 0.0 if n == 0 else 25.0 + 15.0 * (n - 1))
-        points_amount = min(25.0, 25.0 * math.log10(1 + private_amount / 10000) / 3)
-        points_overlap = min(20.0, overlap * 100)
-        score = round(points_private + points_amount + points_overlap, 1)
-
-        detail = sorted(keys, key=lambda k: -(by_cp[k]["in_cents"] + by_cp[k]["out_cents"]))
-        out.append({
-            "a_id": a_id, "b_id": b_id,
-            "a_label": labels.get(a_id, ""), "b_label": labels.get(b_id, ""),
-            "score": score,
-            "shared_count": len(keys),
-            "private_count": n,
-            "public_count": len(keys) - n,
-            "private_amount": private_amount,
-            "shared_amount": sum(by_cp[k]["in_cents"] + by_cp[k]["out_cents"] for k in keys),
-            "overlap": round(overlap * 100, 1),
-            "components": [
-                {"label": "共同私人对手方", "value": n, "unit": "个", "points": round(points_private, 1), "max": 55},
-                {"label": "共同金额", "value": private_amount, "unit": "分", "points": round(points_amount, 1), "max": 25},
-                {"label": "重合度", "value": round(overlap * 100, 1), "unit": "%", "points": round(points_overlap, 1), "max": 20},
-            ],
-            "shared": [{
-                "key": k, "name": by_cp[k]["name"], "level": by_cp[k]["level"],
-                "count": by_cp[k]["count"],
-                "amount": by_cp[k]["in_cents"] + by_cp[k]["out_cents"],
-                "is_public": by_cp[k].get("is_public", False),
-            } for k in detail[:5]],
-        })
-    out.sort(key=lambda x: (-x["score"], -x["private_amount"]))
-    return out[:limit]
-
-
-# --------------------------------------------------------------------------- 线索 2：时间同步
-
-def _sync_groups(flows: list[dict], by_cp: dict, date_only: set[int],
-                 window_min: int = SYNC_WINDOW_MIN, limit: int = 20) -> list[dict]:
-    """多张卡在短时间内把钱汇入同一个账户。
-
-    水房、跑分最典型的形态。同一时刻、同一去向、不同来源——这三件事凑齐了，
-    比任何金额特征都更能说明「这些卡在被同一只手操作」。
-
-    按对手方归并：同一个账户被撞了 15 次，价值在「一共 15 次、涉及 6 张卡」，
-    而不是 15 条彼此独立的记录。所以每个对手方只出一行，窗口放在明细里。
-    """
-    buckets: dict[str, list[dict]] = {}
-    for f in flows:
-        if f["direction"] != "expense" or f["is_refund"]:
-            continue
-        key, _ = _cp_key(f)
+    stats: dict[str, dict] = {}
+    for it in items:
+        key = it[1]
         if not key:
             continue
-        buckets.setdefault(key, []).append(f)
-
-    groups = []
-    for key, items in buckets.items():
-        items.sort(key=lambda x: x["occurred_at"])
-        # 这一组里只要有账户是「只有日期」的，整组就退到日粒度比对。
-        # 拿 00:00:00 去和微信的真实时分秒算分钟差，只会算出假同步。
-        daily = any(f["account_id"] in date_only for f in items)
-        span = datetime.timedelta(days=1) if daily else datetime.timedelta(minutes=window_min)
-        time_of = (lambda s: datetime.datetime.fromisoformat(s[:10])) if daily else _parse_time
-        windows = []
-        i = 0
-        while i < len(items):
-            start = time_of(items[i]["occurred_at"])
-            if start is None:
-                i += 1
-                continue
-            j = i
-            window_items = []
-            while j < len(items):
-                ts = time_of(items[j]["occurred_at"])
-                if ts is None:
-                    j += 1
-                    continue
-                if ts - start > span:
-                    break
-                window_items.append(items[j])
-                j += 1
-            accts = {w["account_id"] for w in window_items}
-            if len(accts) >= 2 and len(window_items) >= 2:
-                windows.append({
-                    "start": window_items[0]["occurred_at"],
-                    "end": window_items[-1]["occurred_at"],
-                    "count": len(window_items),
-                    "amount": sum(w["amount_cents"] for w in window_items),
-                    "accounts": sorted(accts),
-                })
-                i = j
-            else:
-                i += 1
-        if windows:
-            node = by_cp.get(key, {})
-            groups.append({
-                "cp": key, "cp_name": node.get("name", ""), "level": node.get("level", "name"),
-                "accounts": sorted({a for w in windows for a in w["accounts"]}),
-                "count": sum(w["count"] for w in windows),
-                "amount": sum(w["amount"] for w in windows),
-                "windows": windows[:12],
-                "mode": "同日" if daily else f"{window_min} 分钟内",
-                "is_public": node.get("is_public", False),
-            })
-
-    groups.sort(key=lambda g: (-len(g["accounts"]), -g["count"], -g["amount"]))
-    return groups[:limit]
-
-
-# --------------------------------------------------------------------------- 线索 3：可疑度打分
-
-def _pass_through(stat: dict) -> tuple[int, int, int]:
-    """FIFO 配平流入与流出，算「过账金额」和「即时转出笔数」。
-
-    不配对就没法把「过账」和「自己有收入也有支出」区分开——后者是正常生活，
-    前者是通道。用先进先出配平是最朴素的近似，但它不怕乱序，也不用假设
-    一笔进对应一笔出（真实的资金归集经常是多进一出）。
-    """
-    if not stat["inflows"] or not stat["outflows"]:
-        return 0, 0, len(stat["inflows"])
-
-    queue = list(sorted(stat["inflows"], key=lambda x: x[0]))
-    matched = 0
-    fast = 0
-    head = 0
-    window = datetime.timedelta(hours=PASS_THROUGH_HOURS)
-    fast_window = datetime.timedelta(minutes=FAST_OUT_MIN)
-
-    for out_ts, out_amount, _ in sorted(stat["outflows"], key=lambda x: x[0]):
-        remaining = out_amount
-        while head < len(queue) and remaining > 0:
-            in_ts, in_amount, _f = queue[head]
-            if in_ts > out_ts:
-                break
-            if out_ts - in_ts > window:
-                head += 1
-                continue
-            take = min(remaining, in_amount)
-            matched += take
-            remaining -= take
-            if out_ts - in_ts <= fast_window:
-                fast += 1
-            if take >= in_amount:
-                head += 1
-            else:
-                queue[head] = (in_ts, in_amount - take, _f)
-                break
-    return matched, fast, len(stat["inflows"])
-
-
-def _score_accounts(by_acct: dict, accounts: list[dict],
-                    date_only: set[int] | None = None) -> list[dict]:
-    """给每张涉案卡打分。分数是入口，分量才是结论。
-
-    每个分量都乘一个样本量置信度：3 笔流入里有 3 笔快进快出，比例是 100%，
-    但这件事本身不足以说明什么。不压住小样本，排名前几永远是最活跃的那几张
-    小额卡，办案的人看两次就不信这个分数了。
-    """
-    max_cp = max((len(s["cps"]) for s in by_acct.values()), default=1) or 1
+        slot = stats.setdefault(key, {"count": 0, "amount": 0})
+        slot["count"] += 1
+        slot["amount"] += it[2]
     rows = []
-    for aid, stat in by_acct.items():
-        in_cents = stat["in_cents"]
-        total_flow = stat["in_count"] + stat["out_count"]
-        matched, fast, in_count = _pass_through(stat)
-        conf = min(1.0, in_count / 10)  # 流入不足 10 笔时按比例打折
-
-        parts = []
-        pass_rate = matched / in_cents if in_cents else 0
-        parts.append({
-            "key": "pass_through", "label": "过账强度",
-            "value": round(pass_rate * 100, 1), "unit": "%",
-            "points": round(min(1.0, pass_rate) * conf * 25, 1), "max": 25,
-            "note": f"{in_count} 笔流入中，{matched / 100:.0f} 元在 {PASS_THROUGH_HOURS} 小时内被转出",
-        })
-
-        fast_rate = fast / in_count if in_count else 0
-        parts.append({
-            "key": "fast_out", "label": "即时转出",
-            "value": fast, "unit": "笔",
-            "points": round(min(1.0, fast_rate * 2) * conf * 15, 1), "max": 15,
-            "note": f"{in_count} 笔流入里，{fast} 笔在 {FAST_OUT_MIN} 分钟内就被转出",
-        })
-
-        cp_ratio = len(stat["cps"]) / max_cp
-        parts.append({
-            "key": "fan_out", "label": "对手方广度",
-            "value": len(stat["cps"]), "unit": "个",
-            "points": round(cp_ratio * 15, 1), "max": 15,
-            "note": f"与 {len(stat['cps'])} 个不同对手方有往来，本案最多的是 {max_cp} 个",
-        })
-
-        if aid in date_only:
-            parts.append({
-                "key": "night", "label": "夜间交易",
-                "value": None, "unit": "", "points": 0.0, "max": 10,
-                "note": "这张卡的流水只有日期没有具体时刻，无法判断夜间交易",
-            })
-        else:
-            night_rate = stat["night"] / total_flow if total_flow else 0
-            parts.append({
-                "key": "night", "label": "夜间交易",
-                "value": round(night_rate * 100, 1), "unit": "%",
-                "points": round(min(1.0, night_rate * 3) * 10, 1), "max": 10,
-                "note": f"{total_flow} 笔交易中 {stat['night']} 笔发生在 0–6 点",
-            })
-
-        round_rate = stat["round"] / total_flow if total_flow else 0
-        parts.append({
-            "key": "round", "label": "整数金额",
-            "value": round(round_rate * 100, 1), "unit": "%",
-            "points": round(min(1.0, round_rate) * 10, 1), "max": 10,
-            "note": f"{stat['round']} 笔是 100 元以上的整数，日常生活里很少这么付",
-        })
-
-        days = max(1, len(stat["days"]))
-        small_per_day = stat["small_in"] / days
-        parts.append({
-            "key": "small_in", "label": "小额高频进账",
-            "value": round(small_per_day, 1), "unit": "笔/天",
-            "points": round(min(1.0, small_per_day / 5) * 10, 1), "max": 10,
-            "note": f"{stat['small_in']} 笔不超过 500 元的进账，分布在 {days} 天里",
-        })
-
-        sensitive_rate = stat["sensitive"] / total_flow if total_flow else 0
-        parts.append({
-            "key": "sensitive", "label": "敏感备注",
-            "value": stat["sensitive"], "unit": "笔",
-            "points": round(min(1.0, sensitive_rate * 4) * 15, 1), "max": 15,
-            "note": f"摘要或对方名里命中「佣金/好处费/租金」等词的 {stat['sensitive']} 笔",
-        })
-
-        score = round(sum(p["points"] for p in parts), 1)
-        grade = "high" if score >= 55 else ("mid" if score >= 30 else "low")
-        rows.append({
-            "account_id": aid, "label": stat["label"], "holder": stat["holder"],
-            "bank": stat["bank"], "role": stat["role"],
-            "score": score, "grade": grade,
-            "flow_count": total_flow, "in_cents": in_cents, "out_cents": stat["out_cents"],
-            "cp_count": len(stat["cps"]), "components": parts,
-            "top": [p["label"] for p in sorted(parts, key=lambda x: -x["points"])[:2] if p["points"] > 0],
-        })
-    rows.sort(key=lambda x: -x["score"])
+    for key, slot in sorted(stats.items(), key=lambda x: -x[1]["amount"]):
+        node = graph.node(key)
+        node["count"] = slot["count"]
+        node["amount"] = slot["amount"]
+        rows.append(node)
     return rows
 
 
-# --------------------------------------------------------------------------- 线索 4：内部资金链
+def _detect_fan(graph: Graph, rule: str, table: dict[int, list[tuple]],
+                window_hours: float, k: int, limit: int) -> list[dict]:
+    out = []
+    for aid, seq in table.items():
+        if not seq:
+            continue
+        window, degraded = graph.window_for([aid], window_hours)
+        for lo, hi in _fan_windows(seq, window, k):
+            items = seq[lo:hi + 1]
+            keys = {it[1] for it in items if it[1]}
+            if len(keys) < k:
+                continue
+            amount = sum(it[2] for it in items)
+            start, end = _span(items)
+            direction = "转出" if rule == "R1" else "转入"
+            out.append(_finding(
+                rule,
+                f"{graph.labels.get(aid, aid)} {direction} {len(keys)} 个不同对手",
+                accounts=[aid], graph=graph, start=start, end=end,
+                count=len(items), amount=amount,
+                flow_ids=[it[3] for it in items],
+                metrics=[
+                    {"label": "不同对手方", "value": len(keys), "unit": "个"},
+                    {"label": "笔数", "value": len(items), "unit": "笔"},
+                    {"label": "金额", "value": amount, "unit": "分"},
+                ],
+                detail={"counterparties": _window_counterparties(graph, items)},
+                flags={"window_degraded": degraded},
+            ))
+    out.sort(key=lambda x: -x["amount"])
+    return out[:limit]
 
-def _internal_edges(flows: list[dict], accounts: list[dict]) -> list[dict]:
-    """案件内部的直接转账。这条比任何统计推断都硬——钱确实从这张卡到了那张卡。"""
-    by_no = {(a.get("account_no") or ""): a for a in accounts if a.get("account_no")}
-    labels = {a["id"]: account_label(a) for a in accounts}
-    edges: dict[tuple[int, int], dict] = {}
-    for f in flows:
-        target = by_no.get(f["counterparty_account"] or "")
-        if not target or target["id"] == f["account_id"]:
+
+def _detect_fan_out(graph: Graph, p: dict, limit: int) -> list[dict]:
+    return _detect_fan(graph, "R1", graph.out_by_acct, p["window_hours"], p["fan_k"], limit)
+
+
+def _detect_fan_in(graph: Graph, p: dict, limit: int) -> list[dict]:
+    return _detect_fan(graph, "R2", graph.in_by_acct, p["window_hours"], p["fan_k"], limit)
+
+
+# --------------------------------------------------------------------------- R3 聚集-分散
+
+def _detect_gather_scatter(graph: Graph, p: dict, limit: int) -> list[dict]:
+    """同一账户在同一时间窗内既扇入又扇出。
+
+    判定口径是「存在一个窗口，窗内不同上游 ≥ k 且不同下游 ≥ k」——
+    不是「扇入簇和扇出簇在时间上重叠」。后者太严：钱 10 点进来、11 点出去，
+    两段各自成簇但互不重叠，按簇重叠判就会漏掉，而这恰恰是最典型的中间账户。
+    """
+    k = p["fan_k"]
+    out = []
+    for aid in graph.accounts:
+        ins, outs = graph.in_by_acct[aid], graph.out_by_acct[aid]
+        if not ins or not outs:
             continue
-        if f["direction"] not in ("expense", "other"):
+        window, degraded = graph.window_for([aid], p["window_hours"])
+        events = [(ts, "in", key, amount, fid) for ts, key, amount, fid in ins]
+        events += [(ts, "out", key, amount, fid) for ts, key, amount, fid in outs]
+        events.sort(key=lambda x: x[0])
+
+        counters = {"in": {}, "out": {}}
+        distinct = {"in": 0, "out": 0}
+        n = len(events)
+        i = j = 0
+        while i < n:
+            limit_ts = events[i][0] + window
+            while j < n and events[j][0] <= limit_ts:
+                side, key = events[j][1], events[j][2]
+                if key and not counters[side].get(key):
+                    distinct[side] += 1
+                if key:
+                    counters[side][key] = counters[side].get(key, 0) + 1
+                j += 1
+            if distinct["in"] >= k and distinct["out"] >= k:
+                items = events[i:j]
+                in_items = [x for x in items if x[1] == "in"]
+                out_items = [x for x in items if x[1] == "out"]
+                in_keys = {x[2] for x in in_items if x[2]}
+                out_keys = {x[2] for x in out_items if x[2]}
+                in_sum = sum(x[3] for x in in_items)
+                out_sum = sum(x[3] for x in out_items)
+                out.append(_finding(
+                    "R3",
+                    f"{graph.labels.get(aid, aid)} 同期 {len(in_keys)} 进 / {len(out_keys)} 出",
+                    accounts=[aid], graph=graph,
+                    start=events[i][0], end=events[j - 1][0],
+                    count=len(items), amount=in_sum + out_sum,
+                    flow_ids=[x[4] for x in items],
+                    metrics=[
+                        {"label": "不同上游", "value": len(in_keys), "unit": "个"},
+                        {"label": "不同下游", "value": len(out_keys), "unit": "个"},
+                        {"label": "流入", "value": in_sum, "unit": "分"},
+                        {"label": "流出", "value": out_sum, "unit": "分"},
+                    ],
+                    detail={
+                        # events 的元组多一列方向，取出来时转成 (ts, key, amount, fid)
+                        "upstream": _window_counterparties(
+                            graph, [(x[0], x[2], x[3], x[4]) for x in in_items]),
+                        "downstream": _window_counterparties(
+                            graph, [(x[0], x[2], x[3], x[4]) for x in out_items]),
+                    },
+                    flags={"window_degraded": degraded},
+                ))
+                counters["in"].clear()
+                counters["out"].clear()
+                distinct = {"in": 0, "out": 0}
+                i = j
+            else:
+                side, key = events[i][1], events[i][2]
+                if key:
+                    counters[side][key] -= 1
+                    if counters[side][key] == 0:
+                        distinct[side] -= 1
+                i += 1
+    out.sort(key=lambda x: -x["amount"])
+    return out[:limit]
+
+
+# --------------------------------------------------------------------------- R4 分散-聚集
+
+def _detect_scatter_gather(graph: Graph, p: dict, limit: int) -> list[dict]:
+    window, _ = graph.window_for(list(graph.accounts), p["scatter_gather_window_hours"])
+    budget = 400_000
+    steps = 0
+    out = []
+    for v, downs in graph.internal_out.items():
+        per_u: dict[int, dict[int, list[tuple]]] = {}
+        for m, vm_edges in downs.items():
+            for u, mu_edges in graph.internal_out.get(m, {}).items():
+                if u == v or u == m:
+                    continue
+                pairs = []
+                for e1 in vm_edges:
+                    for e2 in mu_edges:
+                        steps += 1
+                        if steps > budget:
+                            break
+                        dt = e2[0] - e1[0]
+                        if datetime.timedelta(0) <= dt <= window:
+                            pairs.append((e1, e2))
+                    if steps > budget:
+                        break
+                if pairs:
+                    per_u.setdefault(u, {})[m] = pairs
+                if steps > budget:
+                    break
+            if steps > budget:
+                break
+        for u, mids in per_u.items():
+            if len(mids) < 2:
+                continue
+            flow_ids, amount = [], 0
+            for pairs in mids.values():
+                for e1, e2 in pairs:
+                    flow_ids.extend((e1[2], e2[2]))
+                    amount += e1[1] + e2[1]
+            edges = [e for pairs in mids.values() for pair in pairs for e in pair]
+            start, end = min(e[0] for e in edges), max(e[0] for e in edges)
+            out.append(_finding(
+                "R4",
+                f"{graph.labels.get(v, v)} → {len(mids)} 个中间账户 → {graph.labels.get(u, u)}",
+                accounts=[v, u] + sorted(mids), graph=graph,
+                start=start, end=end, count=len(edges), amount=amount,
+                flow_ids=flow_ids,
+                metrics=[
+                    {"label": "中间账户", "value": len(mids), "unit": "个"},
+                    {"label": "边数", "value": len(edges), "unit": "条"},
+                    {"label": "金额", "value": amount, "unit": "分"},
+                ],
+                detail={"intermediates": [
+                    {"id": m, "label": graph.labels.get(m, f"账户 {m}"),
+                     "count": len(pairs), "amount": sum(e[1] for pr in pairs for e in pr)}
+                    for m, pairs in sorted(mids.items())
+                ]},
+                flags={"truncated": steps > budget},
+            ))
+        if steps > budget:
+            break
+    out.sort(key=lambda x: -x["amount"])
+    return out[:limit]
+
+
+# --------------------------------------------------------------------------- R5 资金回流
+
+def _canonical_cycle(path: list[int]) -> tuple:
+    """把环旋转成最小节点开头，同一组节点只算一个环。"""
+    m = min(path)
+    i = path.index(m)
+    return tuple(path[i:] + path[:i])
+
+
+def _detect_cycles(graph: Graph, p: dict, limit: int) -> list[dict]:
+    """有向简单环，长度 min_len..max_len，且存在起点使沿环时间非递减。
+
+    只从环上编号最小的节点出发（Johnson 算法的核心技巧），每个环恰好枚举一次。
+    真实案件的内部图很稀疏，但压测数据可以很密——所以必须带预算。超了就在输出里
+    标 truncated，而不是假装枚举完了。
+    """
+    min_len, max_len = max(2, p["cycle_min_len"]), p["cycle_max_len"]
+    nodes = sorted(graph.accounts)
+    order = {aid: i for i, aid in enumerate(nodes)}
+    per_start = max(2_000, 300_000 // max(1, len(nodes)))
+    found: dict[tuple, list[int]] = {}
+    truncated = False
+
+    for start in nodes:
+        base = order[start]
+        local = 0
+        visited = {start}
+        path = [start]
+        stack = [(start, iter(n for n in graph.internal_out.get(start, {}) if order[n] >= base))]
+        while stack:
+            cur, it = stack[-1]
+            nxt = next(it, None)
+            if nxt is None:
+                stack.pop()
+                if path:
+                    visited.discard(path.pop())
+                continue
+            local += 1
+            if local > per_start:
+                truncated = True
+                break
+            if nxt == start:
+                if len(path) >= min_len:
+                    found.setdefault(_canonical_cycle(list(path)), list(path))
+                continue
+            if nxt in visited or len(path) >= max_len:
+                continue
+            visited.add(nxt)
+            path.append(nxt)
+            stack.append((nxt, iter(n for n in graph.internal_out.get(nxt, {}) if order[n] >= base)))
+        if truncated:
+            break
+
+    out = []
+    for path in found.values():
+        edges = []
+        for i in range(len(path)):
+            src, dst = path[i], path[(i + 1) % len(path)]
+            edges.append(min(graph.internal_out[src][dst], key=lambda e: e[0]))
+        # 时序校验：存在一个起点，使沿环的边时间非递减
+        times = [e[0] for e in edges]
+        temporal_ok = any(
+            all(times[(s + i) % len(times)] <= times[(s + i + 1) % len(times)]
+                for i in range(len(times) - 1))
+            for s in range(len(times))
+        )
+        amount = sum(e[1] for e in edges)
+        names = " → ".join(graph.labels.get(x, str(x)) for x in path)
+        out.append(_finding(
+            "R5", f"资金回流：{names} → {graph.labels.get(path[0], str(path[0]))}",
+            accounts=path, graph=graph,
+            start=min(e[0] for e in edges), end=max(e[0] for e in edges),
+            count=len(edges), amount=amount,
+            flow_ids=[e[2] for e in edges],
+            metrics=[
+                {"label": "环长", "value": len(path), "unit": "个账户"},
+                {"label": "金额", "value": amount, "unit": "分"},
+            ],
+            detail={"hops": [
+                {"from": graph.labels.get(path[i], ""),
+                 "to": graph.labels.get(path[(i + 1) % len(path)], ""),
+                 "at": edges[i][0].strftime("%Y-%m-%d %H:%M:%S"),
+                 "amount": edges[i][1]}
+                for i in range(len(path))
+            ]},
+            flags={"temporal_ok": temporal_ok, "truncated": truncated},
+            note="" if temporal_ok else "拓扑上成环，但沿环时间不是递增的——很可能是巧合，不是资金回流。",
+        ))
+    out.sort(key=lambda x: (not x["flags"].get("temporal_ok", True), -x["amount"]))
+    return out[:limit]
+
+
+# --------------------------------------------------------------------------- R6 二部
+
+def _detect_bipartite(graph: Graph, p: dict, limit: int) -> list[dict]:
+    seen: set[tuple] = set()
+    out = []
+    for v, downs in graph.internal_out.items():
+        for u in downs:
+            src_set = set(graph.internal_in.get(u, {}))
+            dst_set = set(downs)
+            if len(src_set) < 2 or len(dst_set) < 2 or src_set & dst_set:
+                continue
+            key = (tuple(sorted(src_set)), tuple(sorted(dst_set)))
+            if key in seen:
+                continue
+            seen.add(key)
+            edges = [e for s in src_set for d in dst_set for e in graph.internal_out.get(s, {}).get(d, [])]
+            if not edges:
+                continue
+            amount = sum(e[1] for e in edges)
+            out.append(_finding(
+                "R6",
+                f"{len(src_set)} 个账户 → {len(dst_set)} 个账户",
+                accounts=sorted(src_set | dst_set), graph=graph,
+                start=min(e[0] for e in edges), end=max(e[0] for e in edges),
+                count=len(edges), amount=amount,
+                flow_ids=[e[2] for e in edges],
+                metrics=[
+                    {"label": "输入账户", "value": len(src_set), "unit": "个"},
+                    {"label": "输出账户", "value": len(dst_set), "unit": "个"},
+                    {"label": "金额", "value": amount, "unit": "分"},
+                ],
+                detail={
+                    "sources": [graph.labels.get(x, f"账户 {x}") for x in sorted(src_set)],
+                    "targets": [graph.labels.get(x, f"账户 {x}") for x in sorted(dst_set)],
+                },
+            ))
+    out.sort(key=lambda x: -x["amount"])
+    return out[:limit]
+
+
+# --------------------------------------------------------------------------- R8 中间账户过手
+
+def _zero_out_windows(ins: list[tuple], outs: list[tuple],
+                      window: datetime.timedelta, ratio: float,
+                      min_in: int = 2, min_out: int = 1) -> list[dict]:
+    """窗口内 |流入−流出| / 流入 ≤ ratio。
+
+    流入流出都用前缀和 + 二分，O(n log n)。不做这一步的话，密集账户会退化成 O(n²)。
+    """
+    if not ins or not outs:
+        return []
+    in_ts = [x[0] for x in ins]
+    in_pre = [0]
+    for x in ins:
+        in_pre.append(in_pre[-1] + x[2])
+    out_ts = [x[0] for x in outs]
+    out_pre = [0]
+    for x in outs:
+        out_pre.append(out_pre[-1] + x[2])
+
+    results = []
+    i = 0
+    n = len(ins)
+    while i < n:
+        t0 = in_ts[i]
+        t1 = t0 + window
+        j = bisect.bisect_right(in_ts, t1)
+        in_sum = in_pre[j] - in_pre[i]
+        in_count = j - i
+        lo = bisect.bisect_left(out_ts, t0)
+        hi = bisect.bisect_right(out_ts, t1)
+        out_sum = out_pre[hi] - out_pre[lo]
+        out_count = hi - lo
+        if in_count >= min_in and out_count >= min_out and in_sum > 0:
+            r = abs(in_sum - out_sum) / in_sum
+            if r <= ratio:
+                results.append({
+                    "in_range": (i, j - 1), "out_range": (lo, hi - 1),
+                    "in_sum": in_sum, "out_sum": out_sum, "ratio": r,
+                })
+                i = j
+                continue
+        i += 1
+    return results
+
+
+def _zero_out_capable(graph: Graph, p: dict) -> dict[int, list[dict]]:
+    """每个账户的过手窗口。R7 用它筛中间节点。"""
+    window, _ = graph.window_for(list(graph.accounts), p["window_hours"])
+    return {
+        aid: _zero_out_windows(graph.in_by_acct[aid], graph.out_by_acct[aid],
+                               window, p["zero_out_ratio"])
+        for aid in graph.accounts
+    }
+
+
+def _detect_zero_out(graph: Graph, p: dict, limit: int) -> list[dict]:
+    out = []
+    for aid, windows in _zero_out_capable(graph, p).items():
+        for w in windows:
+            in_items = graph.in_by_acct[aid][w["in_range"][0]:w["in_range"][1] + 1]
+            out_items = graph.out_by_acct[aid][w["out_range"][0]:w["out_range"][1] + 1]
+            items = in_items + out_items
+            window, degraded = graph.window_for([aid], p["window_hours"])
+            out.append(_finding(
+                "R8",
+                f"{graph.labels.get(aid, aid)} 过手：进 {w['in_sum'] / 100:.0f} 元 / 出 {w['out_sum'] / 100:.0f} 元",
+                accounts=[aid], graph=graph,
+                start=min(x[0] for x in items), end=max(x[0] for x in items),
+                count=len(items), amount=w["in_sum"] + w["out_sum"],
+                flow_ids=[x[3] for x in in_items] + [x[3] for x in out_items],
+                metrics=[
+                    {"label": "流入", "value": w["in_sum"], "unit": "分"},
+                    {"label": "流出", "value": w["out_sum"], "unit": "分"},
+                    {"label": "差额比", "value": round(w["ratio"] * 100, 2), "unit": "%"},
+                    {"label": "监管参考区间", "value": "0.1 – 0.4", "unit": "%"},
+                ],
+                flags={"window_degraded": degraded},
+                note=f"实际差额比 {w['ratio'] * 100:.2f}%。人民银行《可疑交易类型和识别点对照表》"
+                     f"给的参考是余额与日交易额 1‰-4‰，但没给判定阈值——请自己对着看。",
+            ))
+    out.sort(key=lambda x: -x["amount"])
+    return out[:limit]
+
+
+# --------------------------------------------------------------------------- R7 多层转手
+
+def _detect_stack(graph: Graph, p: dict, limit: int) -> list[dict]:
+    """长度 ≥ 3 条边的有向简单路径，且每个中间节点满足 R8 过手特征。
+
+    剪枝：只有过手的账户才值得继续往下走——它一旦被延伸就变成中间节点，
+    而中间节点必须过手。不过手的账户只能当终点，路径到它就记一条然后停。
+    """
+    capable = {aid for aid, ws in _zero_out_capable(graph, p).items() if ws}
+    if not capable:
+        return []
+    nodes = sorted(graph.accounts)
+    per_start = max(2_000, 200_000 // max(1, len(nodes)))
+    found: dict[tuple, list[int]] = {}
+    truncated = False
+
+    for start in nodes:
+        local = 0
+        visited = {start}
+        path = [start]
+        stack = [(start, iter(graph.internal_out.get(start, {})))]
+        while stack:
+            cur, it = stack[-1]
+            nxt = next(it, None)
+            if nxt is None:
+                stack.pop()
+                if path:
+                    visited.discard(path.pop())
+                continue
+            local += 1
+            if local > per_start:
+                truncated = True
+                break
+            if nxt in visited:
+                continue
+            new_path = path + [nxt]
+            if len(new_path) >= 4 and all(m in capable for m in new_path[1:-1]):
+                found.setdefault(tuple(new_path), new_path)
+            if nxt not in capable or len(new_path) >= p["motif_max_accounts"]:
+                continue
+            visited.add(nxt)
+            path.append(nxt)
+            stack.append((nxt, iter(graph.internal_out.get(nxt, {}))))
+        if truncated:
+            break
+
+    out = []
+    for path in found.values():
+        edges = []
+        for i in range(len(path) - 1):
+            edges.append(min(graph.internal_out[path[i]][path[i + 1]], key=lambda e: e[0]))
+        amount = sum(e[1] for e in edges)
+        names = " → ".join(graph.labels.get(x, str(x)) for x in path)
+        out.append(_finding(
+            "R7", f"多层转手：{names}",
+            accounts=path, graph=graph,
+            start=min(e[0] for e in edges), end=max(e[0] for e in edges),
+            count=len(edges), amount=amount,
+            flow_ids=[e[2] for e in edges],
+            metrics=[
+                {"label": "层数", "value": len(path) - 1, "unit": "跳"},
+                {"label": "中间账户", "value": len(path) - 2, "unit": "个"},
+                {"label": "金额", "value": amount, "unit": "分"},
+            ],
+            detail={"hops": [
+                {"from": graph.labels.get(path[i], ""),
+                 "to": graph.labels.get(path[i + 1], ""),
+                 "at": edges[i][0].strftime("%Y-%m-%d %H:%M:%S"),
+                 "amount": edges[i][1]}
+                for i in range(len(edges))
+            ]},
+            flags={"truncated": truncated},
+        ))
+    out.sort(key=lambda x: -x["amount"])
+    return out[:limit]
+
+
+# --------------------------------------------------------------------------- R9 进出金额配对
+
+def _detect_pass_through(graph: Graph, p: dict, limit: int) -> list[dict]:
+    tolerance = max(0.0, 1.0 - p["pass_through_similarity"])
+    window, _ = graph.window_for(list(graph.accounts), p["window_hours"])
+    scan_cap = 200
+    out = []
+    for aid in graph.accounts:
+        ins = graph.in_by_acct[aid]
+        outs = graph.out_by_acct[aid]
+        if not ins or not outs:
             continue
-        key = (f["account_id"], target["id"])
-        edge = edges.setdefault(key, {
-            "from_id": key[0], "to_id": key[1],
-            "from_label": labels.get(key[0], ""), "to_label": labels.get(key[1], ""),
-            "count": 0, "amount": 0, "first": f["occurred_at"], "last": f["occurred_at"],
-        })
-        edge["count"] += 1
-        edge["amount"] += f["amount_cents"]
-        edge["last"] = max(edge["last"], f["occurred_at"])
-    return sorted(edges.values(), key=lambda e: -e["amount"])
+        in_ts = [x[0] for x in ins]
+        used = [False] * len(ins)
+        pairs = []
+        truncated = False
+        for o in outs:
+            lo = bisect.bisect_left(in_ts, o[0] - window)
+            hi = bisect.bisect_left(in_ts, o[0])   # 流入必须早于流出
+            best = None
+            scanned = 0
+            for idx in range(hi - 1, lo - 1, -1):
+                if scanned >= scan_cap:
+                    truncated = True
+                    break
+                if used[idx]:
+                    continue
+                scanned += 1
+                amount_in = ins[idx][2]
+                if amount_in <= 0:
+                    continue
+                diff = abs(o[2] - amount_in) / amount_in
+                if diff <= tolerance and (best is None or diff < best[0]):
+                    best = (diff, idx)
+                    if diff == 0:
+                        break
+            if best is not None:
+                used[best[1]] = True
+                pairs.append((ins[best[1]], o, best[0]))
+        if not pairs:
+            continue
+        matched_in = sum(x[0][2] for x in pairs)
+        matched_out = sum(x[1][2] for x in pairs)
+        items = [x[0] for x in pairs] + [x[1] for x in pairs]
+        exact = sum(1 for x in pairs if x[2] == 0)
+        out.append(_finding(
+            "R9",
+            f"{graph.labels.get(aid, aid)} 配对 {len(pairs)} 笔进出",
+            accounts=[aid], graph=graph,
+            start=min(x[0] for x in items), end=max(x[0] for x in items),
+            count=len(pairs) * 2, amount=matched_in + matched_out,
+            flow_ids=[x[0][3] for x in pairs] + [x[1][3] for x in pairs],
+            metrics=[
+                {"label": "配对笔数", "value": len(pairs), "unit": "对"},
+                {"label": "金额完全相等", "value": exact, "unit": "对"},
+                {"label": "配对流入", "value": matched_in, "unit": "分"},
+                {"label": "配对流出", "value": matched_out, "unit": "分"},
+            ],
+            detail={"pairs": [
+                {"in_at": x[0][0].strftime("%Y-%m-%d %H:%M:%S"), "in_amount": x[0][2],
+                 "out_at": x[1][0].strftime("%Y-%m-%d %H:%M:%S"), "out_amount": x[1][2],
+                 "diff_pct": round(x[2] * 100, 4)}
+                for x in sorted(pairs, key=lambda y: y[0][0])
+            ]},
+            flags={"truncated": truncated},
+            note="贪心配对，不保证最优匹配（原文用 Edmonds blossom）。",
+        ))
+    out.sort(key=lambda x: -x["amount"])
+    return out[:limit]
+
+
+# --------------------------------------------------------------------------- R11 共同对手方
+
+def _detect_common_counterparties(graph: Graph, p: dict, limit: int) -> tuple[list[dict], list[dict]]:
+    total = max(1, len(graph.accounts))
+    hub_line = max(p["hub_min_degree"], total * p["hub_degree_ratio"])
+    use_words = bool(p["platform_words_enabled"])
+
+    hubs = []
+    for key, node in graph.counterparties.items():
+        degree = len(node["accounts"])
+        by_degree = degree >= hub_line
+        by_word = use_words and any(w in (node["name"] or "") for w in PLATFORM_WORDS)
+        if by_degree or by_word:
+            hubs.append({
+                "key": key, "name": node["name"], "level": node["level"],
+                "degree": degree, "count": node["count"], "amount": node["amount"],
+                "reason": "关联账户数超过阈值" if by_degree else "命中平台名清单（无文献依据）",
+                "by_degree": by_degree, "by_word": by_word,
+            })
+    hubs.sort(key=lambda x: (-x["degree"], -x["amount"]))
+
+    pairs: dict[tuple[int, int], dict[str, list[str]]] = {}
+    for key, node in graph.counterparties.items():
+        if len(node["accounts"]) < 2:
+            continue
+        linked = sorted(node["accounts"])
+        for i in range(len(linked)):
+            for j in range(i + 1, len(linked)):
+                slot = pairs.setdefault((linked[i], linked[j]), {"payees": [], "payers": []})
+                if linked[i] in node["payers"] and linked[j] in node["payers"]:
+                    slot["payees"].append(key)   # 共同收款方：两个账户都向它付款
+                if linked[i] in node["payees"] and linked[j] in node["payees"]:
+                    slot["payers"].append(key)   # 共同付款方：两个账户都从它收款
+
+    out = []
+    for (a_id, b_id), slot in pairs.items():
+        shared = slot["payees"] + slot["payers"]
+        if not shared:
+            continue
+        amount = sum(graph.counterparties[k]["amount"] for k in shared)
+        out.append(_finding(
+            "R11",
+            f"{graph.labels.get(a_id, a_id)} ↔ {graph.labels.get(b_id, b_id)}",
+            accounts=[a_id, b_id], graph=graph,
+            start=datetime.datetime(1970, 1, 1), end=datetime.datetime(1970, 1, 1),
+            count=sum(graph.counterparties[k]["count"] for k in shared), amount=amount,
+            flow_ids=[],
+            metrics=[
+                {"label": "共同收款方", "value": len(slot["payees"]), "unit": "个"},
+                {"label": "共同付款方", "value": len(slot["payers"]), "unit": "个"},
+                {"label": "金额", "value": amount, "unit": "分"},
+            ],
+            detail={
+                "payees": [graph.node(k) for k in slot["payees"]],
+                "payers": [graph.node(k) for k in slot["payers"]],
+            },
+            note="对应义乌市检察院 AFTER 模型 E 步「数据碰撞发现重合点较多的资金流入账户」。"
+                 "枢纽节点和平台已排除——它们和多个账户交易是常态。",
+        ))
+    out.sort(key=lambda x: (-(x["metrics"][0]["value"] + x["metrics"][1]["value"]), -x["amount"]))
+    return out[:limit], hubs
+
+
+# --------------------------------------------------------------------------- R12 大额交易监测
+
+def _detect_large_amount(graph: Graph, p: dict, limit: int) -> list[dict]:
+    threshold = p["large_amount_natural_cents"]
+    daily: dict[tuple[int, str, str], dict] = {}
+    for aid, seq in graph.in_by_acct.items():
+        for ts, _key, amount, fid in seq:
+            slot = daily.setdefault((aid, ts.strftime("%Y-%m-%d"), "收入"),
+                                    {"amount": 0, "count": 0, "ids": [], "ts": ts})
+            slot["amount"] += amount
+            slot["count"] += 1
+            slot["ids"].append(fid)
+    for aid, seq in graph.out_by_acct.items():
+        for ts, _key, amount, fid in seq:
+            slot = daily.setdefault((aid, ts.strftime("%Y-%m-%d"), "支出"),
+                                    {"amount": 0, "count": 0, "ids": [], "ts": ts})
+            slot["amount"] += amount
+            slot["count"] += 1
+            slot["ids"].append(fid)
+
+    out = []
+    for (aid, date, direction), slot in daily.items():
+        if slot["amount"] < threshold:
+            continue
+        out.append(_finding(
+            "R12",
+            f"{graph.labels.get(aid, aid)} {date} {direction} {slot['amount'] / 100:.0f} 元",
+            accounts=[aid], graph=graph,
+            start=slot["ts"], end=slot["ts"],
+            count=slot["count"], amount=slot["amount"],
+            flow_ids=slot["ids"],
+            metrics=[
+                {"label": "单日单边累计", "value": slot["amount"], "unit": "分"},
+                {"label": "笔数", "value": slot["count"], "unit": "笔"},
+                {"label": "报告门槛", "value": threshold, "unit": "分"},
+            ],
+            note="这是报告门槛不是可疑特征：达到门槛只说明银行要报大额交易报告。"
+                 "现金 5 万、跨境 20 万两档因缺少标识无法判定，本条只算了境内自然人 50 万一档。",
+        ))
+    out.sort(key=lambda x: -x["amount"])
+    return out[:limit]
 
 
 # --------------------------------------------------------------------------- 入口
 
-def analyze(case_id: int, window_min: int = SYNC_WINDOW_MIN, limit: int = 50) -> dict:
+def analyze(case_id: int, params: dict | None = None, limit: int = 50) -> dict:
+    """跑全部规则。返回按规则分组的实例，不打分、不做跨形态排序。"""
+    values, meta = resolve_params(params)
     data = load_case(case_id)
     accounts, flows = data["accounts"], data["flows"]
     if not accounts:
-        return {"empty": True, "reason": "这个案件还没有账户", "accounts": []}
+        return {"empty": True, "reason": "这个案件还没有账户", "rules": RULES, "params": meta}
 
-    date_only = _date_only_accounts(flows)
-    granularity = "day" if date_only and len(date_only) >= len(accounts) else "minute"
-    by_cp, by_acct = _build(accounts, flows, date_only)
-    weights = _public_nodes(by_cp, len(accounts))
+    graph = Graph(accounts, flows)
+    if not graph.flow_count:
+        return {
+            "empty": True, "reason": "还没有导入流水", "case_id": case_id,
+            "rules": RULES, "params": meta, "findings": {},
+        }
 
-    counterparties = sorted(
-        by_cp.values(), key=lambda n: -(n["in_cents"] + n["out_cents"])
-    )[:limit]
-    cp_rows = [{
-        "key": n["key"], "name": n["name"], "alias": n["alias"], "level": n["level"],
-        "count": n["count"], "amount": n["in_cents"] + n["out_cents"],
-        "in_cents": n["in_cents"], "out_cents": n["out_cents"],
-        "degree": n["degree"], "is_public": n["is_public"],
-        "first": n["first"], "last": n["last"],
-        "accounts": [account_label(a) for a in accounts if a["id"] in n["accounts"]],
-    } for n in counterparties]
+    findings: dict[str, list[dict]] = {}
+    findings["R1"] = _detect_fan_out(graph, values, limit)
+    findings["R2"] = _detect_fan_in(graph, values, limit)
+    findings["R3"] = _detect_gather_scatter(graph, values, limit)
+    findings["R4"] = _detect_scatter_gather(graph, values, limit)
+    findings["R5"] = _detect_cycles(graph, values, limit)
+    findings["R6"] = _detect_bipartite(graph, values, limit)
+    findings["R7"] = _detect_stack(graph, values, limit)
+    findings["R8"] = _detect_zero_out(graph, values, limit)
+    findings["R9"] = _detect_pass_through(graph, values, limit)
+    pairs, hubs = _detect_common_counterparties(graph, values, limit)
+    findings["R11"] = pairs
+    findings["R12"] = _detect_large_amount(graph, values, limit)
+
+    rules = [{**r, "level_note": _LEVEL_NOTE[r["level"]], "count": len(findings.get(r["id"], []))}
+             for r in RULES]
 
     return {
-        "empty": not flows,
-        "reason": "" if flows else "还没有导入流水",
+        "empty": False,
+        "reason": "",
         "case_id": case_id,
-        "flow_count": len(flows),
+        "flow_count": graph.flow_count,
         "account_count": len(accounts),
-        "counterparty_count": len(by_cp),
-        "granularity": granularity,
-        "window_min": window_min,
-        "public_nodes": [r for r in cp_rows if r["is_public"]][:20],
-        "counterparties": cp_rows,
-        "pairs": _common_counterparties(by_cp, by_acct, accounts, weights),
-        "sync": _sync_groups(flows, by_cp, date_only, window_min),
-        "scores": _score_accounts(by_acct, accounts, date_only),
-        "internal": _internal_edges(flows, accounts),
+        "counterparty_count": len(graph.counterparties),
+        "internal_edge_count": graph.internal_edge_count,
+        "date_only_accounts": [graph.labels.get(a, str(a)) for a in sorted(graph.date_only)],
+        "skipped_time": graph.skipped_time,
+        "params": meta,
+        "param_values": values,
+        "rules": rules,
+        "findings": findings,
+        "hub_nodes": hubs[:30],
+        "limits": [
+            "内部边靠对方账号精确匹配案件账户。对方账号被脱敏（Z******0010）时匹配不上，"
+            "账户之间的关系会漏。",
+            "对手方的流出未知，所以 R4 / R5 / R6 / R7 的中间层只能是案件账户。",
+            "表结构没有 IP / MAC 字段。央行电诈通知附件 1 第(十三)项"
+            "「不同主体账户使用同一 IP 或 MAC 地址」是最硬的技术证据，本系统现在给不出。",
+            "缺少现金与跨境标识，R12 只算了境内自然人 50 万一档。",
+            "评估环节未实现：需要带 Is Laundering 标签的公开基准数据，见规范第 5 节。",
+        ],
         "disclaimer": (
             "以下结果由资金流水统计得出，只表示关联强度与异常程度，不构成对任何人的定性。"
-            "公共平台类对手方已按关联广度降权；靠户名匹配出的关系可靠度低于卡号匹配，"
-            "判断前请回到原始流水核对具体笔数。"
+            "形态检测的文献前提是「同一实控人控制全部参与账户」，所以输出的是"
+            "同一控制人 / 同一资金链路的可能性，不是「同伙」。"
+            "「同伙」的认定、帮信罪的「明知」只能由人判断。"
         ),
     }
