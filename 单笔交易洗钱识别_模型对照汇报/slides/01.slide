@@ -1,0 +1,85 @@
+<Slide style={{
+    width: 1280,
+    height: 720,
+    padding: '60px 60px 60px 60px',
+    background: '#FFFFFF',
+    flexDirection: 'column',
+    fontFamily: 'Arial',
+    eaFontFamily: 'Source Han Sans SC',
+    color: '#1A2230',
+    position: 'relative',
+}}>
+    <Box style={{
+        position: 'absolute', top: 0, left: 0, width: 1280, height: 8,
+        background: '#1E4FA8',
+    }} />
+
+    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', height: 26 }}>
+        <Text style={{ fontSize: 16, color: '#1E4FA8', fontWeight: 'bold', letterSpacing: 1 }}>
+            人工智能课程实验汇报
+        </Text>
+        <Text style={{ fontSize: 16, color: '#5F6B7A' }}>
+            模型训练 · 固定标准 · 软件落地
+        </Text>
+    </Box>
+
+    <Box style={{ marginTop: 92, width: 1080 }}>
+        <Text style={{
+            fontFamily: 'Times New Roman', eaFontFamily: 'Times New Roman',
+            fontSize: 21, color: '#3D7BD9', letterSpacing: 1,
+            lineHeight: 1.4,
+        }}>
+            Transaction-Level Money Laundering Detection: From Model Training to Software Workflow
+        </Text>
+        <Text style={{
+            marginTop: 20, fontSize: 64, fontWeight: 'bold', color: '#0E3F8C',
+            lineHeight: 1.25, letterSpacing: 1,
+        }}>
+            单笔交易洗钱识别
+            <br />
+            从模型训练到软件落地
+        </Text>
+        <Text style={{ marginTop: 24, fontSize: 24, color: '#4A5568', lineHeight: 1.5 }}>
+            六种模型同一把标准对照训练；训练好的梯度提升树封进案件资金分析软件，先给交易排序，再导入账户流水做形态检测
+        </Text>
+    </Box>
+
+    <Box style={{ flexDirection: 'row', gap: 14, marginTop: 34 }}>
+        <Box style={{
+            padding: '10px 20px', background: '#E8EFF8', borderRadius: 4,
+            border: '1px solid #C9D8EF',
+        }}>
+            <Text style={{ fontSize: 18, color: '#1E4FA8', fontWeight: 'bold' }}>
+                朴素贝叶斯（4 种）
+            </Text>
+        </Box>
+        <Box style={{
+            padding: '10px 20px', background: '#F7F9FC', borderRadius: 4,
+            border: '1px solid #D6DCE5',
+        }}>
+            <Text style={{ fontSize: 18, color: '#1A2230', fontWeight: 'bold' }}>逻辑回归</Text>
+        </Box>
+        <Box style={{
+            padding: '10px 20px', background: '#F7F9FC', borderRadius: 4,
+            border: '1px solid #D6DCE5',
+        }}>
+            <Text style={{ fontSize: 18, color: '#1A2230', fontWeight: 'bold' }}>梯度提升树（已封装）</Text>
+        </Box>
+        <Box style={{
+            padding: '10px 20px', background: '#F7F9FC', borderRadius: 4,
+            border: '1px solid #D6DCE5',
+        }}>
+            <Text style={{ fontSize: 18, color: '#1A2230', fontWeight: 'bold' }}>案件资金分析</Text>
+        </Box>
+    </Box>
+
+    <Box style={{
+        position: 'absolute', left: 60, right: 60, bottom: 60,
+        flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
+    }}>
+        <Text style={{ fontSize: 16, color: '#4A5568' }}>
+            主线：数据与清洗 → 特征 → 评判标准 → 六种模型 → 代码与原始输出 → 封装落地
+        </Text>
+        <Text style={{ fontSize: 16, color: '#5F6B7A' }}>2026 年 12 月</Text>
+    </Box>
+</Slide>

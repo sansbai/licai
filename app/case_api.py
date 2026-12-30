@@ -12,7 +12,7 @@ from pathlib import Path
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
-from . import analysis, case_db, case_ingest, case_repo
+from . import analysis, case_db, case_ingest, case_repo, ml_screen
 
 router = APIRouter(prefix="/api/cases", tags=["cases"])
 
@@ -311,6 +311,27 @@ def api_analysis(
         params={k: v for k, v in overrides.items() if v is not None},
         limit=max(1, min(200, limit)),
     )
+
+
+# --------------------------------------------------------------------------- 模型初筛
+
+@router.post("/{case_id}/ml-screen")
+async def api_ml_screen(case_id: int, file: UploadFile = File(...),
+                        display: int = Form(100)):
+    """上传「交易明细 CSV」，用 exe 内置模型给每笔交易打分排序（只出线索）。
+
+    不写库、不改流水：纯读取 + 排序，和案件里已导入的流水互不影响。
+    display 控制返回多少条（默认 100；前端点「显示全部重点关注」时会传前 1% 的数量）。
+    """
+    _case_or_404(case_id)
+    data = await file.read()
+    try:
+        return ml_screen.screen_bytes(data, filename=file.filename or "交易明细.csv",
+                                      display_limit=display)
+    except ml_screen.ScreenError as exc:
+        raise HTTPException(400, str(exc))
+    except Exception as exc:  # 模型文件损坏、依赖缺失等
+        raise HTTPException(500, f"初筛失败：{exc}")
 
 
 # --------------------------------------------------------------------------- 流水

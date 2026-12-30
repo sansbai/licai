@@ -1,0 +1,4 @@
+# 机器学习实验依赖（ml_ibm.py 用，不影响主程序运行）
+pandas>=2.0
+scikit-learn>=1.4
+matplotlib>=3.8

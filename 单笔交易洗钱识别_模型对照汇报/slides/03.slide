@@ -1,0 +1,196 @@
+<Slide style={{
+    width: 1280,
+    height: 720,
+    padding: '56px 60px 60px 60px',
+    background: '#FFFFFF',
+    flexDirection: 'column',
+    fontFamily: 'Arial',
+    eaFontFamily: 'Source Han Sans SC',
+    color: '#1A2230',
+    position: 'relative',
+}}>
+    <Box style={{ position: 'absolute', top: 0, left: 0, width: 1280, height: 8, background: '#1E4FA8' }} />
+
+    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', height: 26 }}>
+        <Text style={{ fontSize: 15, color: '#1E4FA8', fontWeight: 'bold', letterSpacing: 1 }}>
+            单笔交易洗钱识别 · 从模型训练到软件落地
+        </Text>
+        <Text style={{ fontSize: 15, color: '#5F6B7A' }}>特征与模型输入 · 02</Text>
+    </Box>
+
+    <Text style={{ marginTop: 10, fontSize: 34, fontWeight: 'bold', color: '#0E3F8C', lineHeight: 1.25 }}>
+        特征：16 个数值 + 14 个类别，按算法各取所需
+    </Text>
+    <Box style={{ height: 1, background: '#D6DCE5', marginTop: 12 }} />
+
+    <Box style={{ marginTop: 12, height: 490, width: '100%', position: 'relative' }}>
+        <svg width={1160} height={490} viewBox="0 0 1160 490" style={{ position: 'absolute', left: 0, top: 0 }}>
+            <path d="M 700 126 H 755 V 83 H 813" fill="none" stroke="#1E4FA8" strokeWidth={2.2} />
+            <path d="M 700 126 H 755 V 315 H 813" fill="none" stroke="#1E4FA8" strokeWidth={2.2} />
+            <path d="M 700 126 H 755 V 431 H 813" fill="none" stroke="#1E4FA8" strokeWidth={2.2} />
+            <path d="M 700 351 H 788 V 199 H 813" fill="none" stroke="#0F8B8D" strokeWidth={2.2} />
+            <path d="M 700 351 H 788 V 315 H 813" fill="none" stroke="#0F8B8D" strokeWidth={2.2} />
+            <path d="M 700 351 H 788 V 431 H 813" fill="none" stroke="#0F8B8D" strokeWidth={2.2} />
+            <polygon points="820,83 811,78 811,88" fill="#1E4FA8" />
+            <polygon points="820,315 811,310 811,320" fill="#1E4FA8" />
+            <polygon points="820,431 811,426 811,436" fill="#1E4FA8" />
+            <polygon points="820,199 811,194 811,204" fill="#0F8B8D" />
+            <polygon points="820,315 811,310 811,320" fill="#0F8B8D" />
+            <polygon points="820,431 811,426 811,436" fill="#0F8B8D" />
+            <circle cx="700" cy="126" r="4" fill="#1E4FA8" />
+            <circle cx="700" cy="351" r="4" fill="#0F8B8D" />
+        </svg>
+
+        <Box style={{ position: 'absolute', left: 0, top: 0, width: 700, height: 20 }}>
+            <Text style={{ fontSize: 12.5, fontWeight: 'bold', color: '#0E3F8C', lineHeight: 1.3 }}>
+                数值特征 16 个（左：特征　右：计算式；金额先取 log10）
+            </Text>
+        </Box>
+        <Box style={{ position: 'absolute', left: 0, top: 22, width: 700, height: 208 }}>
+            <Table
+                style={{ width: 700, height: 208 }}
+                defaultTextStyle={{ fontSize: 11, textAlign: 'left', color: '#1A2230', lineHeight: 1.0 }}
+                defaultCellStyle={{
+                    border: {
+                        left: { width: 1, color: '#D6DCE5' },
+                        right: { width: 1, color: '#D6DCE5' },
+                        top: { width: 1, color: '#D6DCE5' },
+                        bottom: { width: 1, color: '#D6DCE5' },
+                    },
+                }}
+                cells={[
+                    [
+                        { text: 'log10 收款额', textStyle: { bold: true, color: '#0E3F8C' } }, 'log10(收款额 + 1e-6)',
+                        { text: 'log10 付款额', textStyle: { bold: true, color: '#0E3F8C' } }, 'log10(付款额 + 1e-6)',
+                    ],
+                    [
+                        { text: 'log10 付款/收款比', textStyle: { bold: true, color: '#0E3F8C' } }, 'log10(付款额) − log10(收款额)',
+                        { text: '小时 sin', textStyle: { bold: true, color: '#0E3F8C' } }, 'sin(2π · 小时 / 24)',
+                    ],
+                    [
+                        { text: '小时 cos', textStyle: { bold: true, color: '#0E3F8C' } }, 'cos(2π · 小时 / 24)',
+                        { text: '星期 sin', textStyle: { bold: true, color: '#0E3F8C' } }, 'sin(2π · 星期 / 7)',
+                    ],
+                    [
+                        { text: '星期 cos', textStyle: { bold: true, color: '#0E3F8C' } }, 'cos(2π · 星期 / 7)',
+                        { text: '是否周末', textStyle: { bold: true, color: '#0E3F8C' } }, '星期 ≥ 5 → 1',
+                    ],
+                    [
+                        { text: '是否自转账', textStyle: { bold: true, color: '#0E3F8C' } }, '付款方与收款方为同一账户 → 1',
+                        { text: '是否同行', textStyle: { bold: true, color: '#0E3F8C' } }, '付款行 = 收款行 → 1',
+                    ],
+                    [
+                        { text: '是否跨币种', textStyle: { bold: true, color: '#0E3F8C' } }, '收款币种 ≠ 付款币种 → 1',
+                        { text: '收款额整数', textStyle: { bold: true, color: '#0E3F8C' } }, '收款额 = round(收款额) → 1',
+                    ],
+                    [
+                        { text: '付款额整数', textStyle: { bold: true, color: '#0E3F8C' } }, '付款额 = round(付款额) → 1',
+                        { text: '收款额小于 1', textStyle: { bold: true, color: '#0E3F8C' } }, '收款额 < 1 → 1',
+                    ],
+                    [
+                        { text: '收款额大于 1 万', textStyle: { bold: true, color: '#0E3F8C' } }, '收款额 > 10000 → 1',
+                        { text: '收付额相等', textStyle: { bold: true, color: '#0E3F8C' } }, '收款额 = 付款额 → 1',
+                    ],
+                ]}
+            />
+        </Box>
+
+        <Box style={{ position: 'absolute', left: 0, top: 238, width: 700, height: 20 }}>
+            <Text style={{ fontSize: 12.5, fontWeight: 'bold', color: '#0E3F8C', lineHeight: 1.3 }}>
+                类别特征 14 个（左：特征　右：取值 / 编码；独热后 120 维）
+            </Text>
+        </Box>
+        <Box style={{ position: 'absolute', left: 0, top: 260, width: 700, height: 182 }}>
+            <Table
+                style={{ width: 700, height: 182 }}
+                defaultTextStyle={{ fontSize: 11, textAlign: 'left', color: '#1A2230', lineHeight: 1.0 }}
+                defaultCellStyle={{
+                    border: {
+                        left: { width: 1, color: '#D6DCE5' },
+                        right: { width: 1, color: '#D6DCE5' },
+                        top: { width: 1, color: '#D6DCE5' },
+                        bottom: { width: 1, color: '#D6DCE5' },
+                    },
+                }}
+                cells={[
+                    [
+                        { text: '支付方式', textStyle: { bold: true, color: '#0E3F8C' } }, '7 类',
+                        { text: '收款币种', textStyle: { bold: true, color: '#0E3F8C' } }, '15 类',
+                    ],
+                    [
+                        { text: '付款银行组', textStyle: { bold: true, color: '#0E3F8C' } }, 'Top 15 + 其他（16 类）',
+                        { text: '收款银行组', textStyle: { bold: true, color: '#0E3F8C' } }, 'Top 15 + 其他（16 类）',
+                    ],
+                    [
+                        { text: '小时', textStyle: { bold: true, color: '#0E3F8C' } }, '0–23（24 类）',
+                        { text: '收款金额分箱', textStyle: { bold: true, color: '#0E3F8C' } }, 'log10 金额分 14 档',
+                    ],
+                    [
+                        { text: '付款金额分箱', textStyle: { bold: true, color: '#0E3F8C' } }, 'log10 金额分 14 档',
+                        { text: '是否自转账', textStyle: { bold: true, color: '#0E3F8C' } }, '0 / 1（2 类）',
+                    ],
+                    [
+                        { text: '是否同行', textStyle: { bold: true, color: '#0E3F8C' } }, '0 / 1（2 类）',
+                        { text: '是否跨币种', textStyle: { bold: true, color: '#0E3F8C' } }, '0 / 1（2 类）',
+                    ],
+                    [
+                        { text: '收款额整数', textStyle: { bold: true, color: '#0E3F8C' } }, '0 / 1（2 类）',
+                        { text: '收款额小于 1', textStyle: { bold: true, color: '#0E3F8C' } }, '0 / 1（2 类）',
+                    ],
+                    [
+                        { text: '收款额大于 1 万', textStyle: { bold: true, color: '#0E3F8C' } }, '0 / 1（2 类）',
+                        { text: '收付金额相等', textStyle: { bold: true, color: '#0E3F8C' } }, '0 / 1（2 类）',
+                    ],
+                ]}
+            />
+        </Box>
+
+        <Box style={{ position: 'absolute', left: 0, top: 452, width: 700, height: 36 }}>
+            <Text style={{ fontSize: 11.5, color: '#4A5568', lineHeight: 1.35 }}>
+                蓝线 = 数值特征，绿线 = 类别特征；编码器、标准化参数只在训练集拟合；账号、对手方不进入特征。
+            </Text>
+        </Box>
+
+        <Box style={{ position: 'absolute', left: 820, top: 0, width: 340, height: 490, flexDirection: 'column' }}>
+            <Text style={{ height: 24, fontSize: 15, fontWeight: 'bold', color: '#0E3F8C', lineHeight: 1.3 }}>
+                输入给哪个模型（同一套 30 个字段）
+            </Text>
+            <Box style={{
+                marginTop: 8, height: 102, padding: '10px 14px', background: '#F7F9FC',
+                border: '1px solid #D6DCE5', borderRadius: 6, flexDirection: 'column', justifyContent: 'center', gap: 4,
+            }}>
+                <Text style={{ fontSize: 17, fontWeight: 'bold', color: '#0E3F8C' }}>高斯朴素贝叶斯</Text>
+                <Text style={{ fontSize: 13, color: '#1A2230', lineHeight: 1.4 }}>16 个数值（16 列）</Text>
+            </Box>
+            <Box style={{
+                marginTop: 14, height: 102, padding: '10px 14px', background: '#F7F9FC',
+                border: '1px solid #D6DCE5', borderRadius: 6, flexDirection: 'column', justifyContent: 'center', gap: 4,
+            }}>
+                <Text style={{ fontSize: 17, fontWeight: 'bold', color: '#0E3F8C' }}>多项式 / 补集 / 伯努利 NB</Text>
+                <Text style={{ fontSize: 13, color: '#1A2230', lineHeight: 1.4 }}>14 个类别独热 → 120 维</Text>
+            </Box>
+            <Box style={{
+                marginTop: 14, height: 102, padding: '10px 14px', background: '#F7F9FC',
+                border: '1px solid #D6DCE5', borderRadius: 6, flexDirection: 'column', justifyContent: 'center', gap: 4,
+            }}>
+                <Text style={{ fontSize: 17, fontWeight: 'bold', color: '#0E3F8C' }}>逻辑回归</Text>
+                <Text style={{ fontSize: 13, color: '#1A2230', lineHeight: 1.4 }}>16 个标准化数值 + 120 维独热 = 136 列</Text>
+            </Box>
+            <Box style={{
+                marginTop: 14, height: 102, padding: '10px 14px', background: '#E8EFF8',
+                border: '1px solid #C9D8EF', borderRadius: 6, flexDirection: 'column', justifyContent: 'center', gap: 4,
+            }}>
+                <Text style={{ fontSize: 17, fontWeight: 'bold', color: '#0E3F8C' }}>梯度提升树</Text>
+                <Text style={{ fontSize: 13, color: '#0E3F8C', lineHeight: 1.4 }}>16 数值 + 14 类别整数码 = 30 列（不独热）</Text>
+            </Box>
+        </Box>
+    </Box>
+
+    <Box style={{
+        position: 'absolute', top: 670, left: 60, right: 60,
+        flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
+    }}>
+        <Text style={{ fontSize: 14, color: '#5F6B7A' }}>单笔交易洗钱识别 · 从模型训练到软件落地</Text>
+        <Text style={{ fontSize: 15, color: '#1E4FA8', fontWeight: 'bold' }}>03 / 10</Text>
+    </Box>
+</Slide>

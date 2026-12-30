@@ -1,6 +1,7 @@
 """启动入口：初始化数据库、挑一个空闲端口、打开浏览器。"""
 from __future__ import annotations
 
+import os
 import socket
 import sys
 import threading
@@ -35,7 +36,8 @@ def main() -> None:
     print(f"  数据：{paths.data_dir()}")
     print("  这个黑窗口不要关，关掉服务就停了")
     print("=" * 52)
-    threading.Timer(1.2, lambda: webbrowser.open(url)).start()
+    if not os.environ.get("LIUSHUI_NO_BROWSER"):
+        threading.Timer(1.2, lambda: webbrowser.open(url)).start()
     try:
         # 显式指定 loop / http，不让 uvicorn 运行时去探测模块：
         # 打包成 exe 后那些探测会失败，源码运行则没有区别。

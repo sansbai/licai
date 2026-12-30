@@ -83,6 +83,14 @@
 
 R7、R11、R12 默认关闭（参数面板可打开）。依据与结果见规范第 5 节。评估脚本是根目录的 `eval_ibm.py`（离线、不写库，自己跑即可）；数据用 `samples/HI-Small_Trans.csv`，不随仓库分发。
 
+### 模型初筛（实验性）
+
+案件页里的「模型初筛」页签：上传一份「交易明细 CSV」（列：交易时间、付款银行、付款账号、收款银行、收款账号、收款金额、收款币种、付款金额、付款币种、支付方式），exe 内置的梯度提升树模型会给每笔打模型分、从高到低排序，把前 1% 标成「重点关注」（可点「显示全部重点关注」看完整告警名单）。
+
+- 模型分**只用于排序线索**，不是校准后的概率；前 1% 里大部分仍是误报，不能用于认定同伙或「明知」
+- 模型在 IBM AML 公开基准（模拟数据）的单笔交易字段上训练，换到真实案件流水需要重新训练
+- 训练口径与结果见 [`docs/research/ml-baseline.md`](docs/research/ml-baseline.md)；重新导出模型：`python "机器学习实验_朴素贝叶斯/导出给exe用的模型.py"`，产物 `model/laundering_gbdt.joblib` 会被 `liushui.spec` 打进 exe
+
 不想要这个模块：删掉 `static/index.html` 里的 `case` 页签那一行，以及 `app/case_*.py`、`app/analysis.py`、`static/case.css`、`static/case.js`，账本不受影响。
 
 ## 从源码运行
@@ -93,4 +101,4 @@ R7、R11、R12 默认关闭（参数面板可打开）。依据与结果见规�
 
 双击 `build.bat`，产物在 `dist\流水账本.exe`。需要先跑过一次 `start.bat`。
 
-打包用的是 PyInstaller 单文件模式，配置在 `liushui.spec`。改完代码重新跑一次 `build.bat` 就行。
+打包用的是 PyInstaller 单文件模式，配置在 `liushui.spec`（`static/` 与 `model/` 会一起打进去）。改完代码重新跑一次 `build.bat` 就行。

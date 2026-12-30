@@ -1,0 +1,74 @@
+<Slide style={{
+    width: 1280,
+    height: 720,
+    padding: '56px 60px 60px 60px',
+    background: '#FFFFFF',
+    flexDirection: 'column',
+    fontFamily: 'Arial',
+    eaFontFamily: 'Source Han Sans SC',
+    color: '#1A2230',
+    position: 'relative',
+}}>
+    <Box style={{ position: 'absolute', top: 0, left: 0, width: 1280, height: 8, background: '#1E4FA8' }} />
+
+    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', height: 26 }}>
+        <Text style={{ fontSize: 15, color: '#1E4FA8', fontWeight: 'bold', letterSpacing: 1 }}>
+            单笔交易洗钱识别 · 从模型训练到软件落地
+        </Text>
+        <Text style={{ fontSize: 15, color: '#5F6B7A' }}>原始输出 · 06</Text>
+    </Box>
+
+    <Text style={{ marginTop: 10, fontSize: 34, fontWeight: 'bold', color: '#0E3F8C', lineHeight: 1.25 }}>
+        实验原始输出：标准、三种切分与结论可回查
+    </Text>
+    <Box style={{ height: 1, background: '#D6DCE5', marginTop: 12 }} />
+
+    <Box style={{ marginTop: 14, height: 492, flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Box style={{ width: 330, flexDirection: 'column', gap: 8 }}>
+            <Text style={{ fontSize: 16.5, fontWeight: 'bold', color: '#0E3F8C', lineHeight: 1.35 }}>
+                1. 先定标准，再读数据建特征
+            </Text>
+            <Image src="实验结果1.png" style={{ width: 330, height: 206, borderRadius: 4 }} />
+            <Text style={{ fontSize: 13, color: '#4A5568', lineHeight: 1.5 }}>
+                先写死等级线和判法，再读入 5,077,237 行，建成 16 数值 + 14 类别共 30 个字段；正例 4,522（0.089%）。
+            </Text>
+            <Text style={{ fontSize: 13.5, color: '#1A2230', lineHeight: 1.55 }}>
+                · 标准先定、跑完不改<br />
+                · 高斯 NB 留作基线，对照随机排序
+            </Text>
+        </Box>
+
+        <Box style={{ width: 430, flexDirection: 'column', gap: 8 }}>
+            <Text style={{ fontSize: 16.5, fontWeight: 'bold', color: '#0E3F8C', lineHeight: 1.35 }}>
+                2. 三种切分 × 六种模型的完整日志
+            </Text>
+            <Image src="实验结果2.png" style={{ width: 430, height: 400, borderRadius: 4 }} />
+            <Text style={{ fontSize: 13, color: '#4A5568', lineHeight: 1.5 }}>
+                random / account / time 三组的 AP、前 1% 召回、命中率、Brier 与等级；后面两页的表格就出自这里。
+            </Text>
+        </Box>
+
+        <Box style={{ width: 330, flexDirection: 'column', gap: 8 }}>
+            <Text style={{ fontSize: 16.5, fontWeight: 'bold', color: '#0E3F8C', lineHeight: 1.35 }}>
+                3. 随机 60/40 结论汇总
+            </Text>
+            <Image src="实验结果3.png" style={{ width: 330, height: 174, borderRadius: 4 }} />
+            <Text style={{ fontSize: 13, color: '#4A5568', lineHeight: 1.5 }}>
+                排序最好：梯度提升树；概率唯一达标：逻辑回归；只用于线索排序，不能认定同伙或「明知」。
+            </Text>
+            <Box style={{ marginTop: 4, padding: '8px 10px', background: '#F0F5FC', borderRadius: 6 }}>
+                <Text style={{ fontSize: 13, color: '#1A2230', lineHeight: 1.5 }}>
+                    三张图均为训练脚本终端的原始截图，未作修改。
+                </Text>
+            </Box>
+        </Box>
+    </Box>
+
+    <Box style={{
+        position: 'absolute', top: 670, left: 60, right: 60,
+        flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
+    }}>
+        <Text style={{ fontSize: 14, color: '#5F6B7A' }}>单笔交易洗钱识别 · 从模型训练到软件落地</Text>
+        <Text style={{ fontSize: 15, color: '#1E4FA8', fontWeight: 'bold' }}>07 / 10</Text>
+    </Box>
+</Slide>

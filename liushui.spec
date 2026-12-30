@@ -3,6 +3,8 @@
 
 几个要点：
 - static/ 必须以数据文件形式打进去，否则 exe 打开是一片白屏。
+- model/ 里是「模型初筛」用的梯度提升树模型（joblib），同样要作为数据文件打进去；
+  因此不能再 exclude numpy / scipy / sklearn（之前没用到这些库，现在要用）。
 - uvicorn 内部大量使用字符串动态导入（"uvicorn.loops.auto:..."），
   静态分析看不到，得靠 hiddenimports 兜住，否则运行时报 ModuleNotFoundError。
 - 这些库项目里根本没用，排掉能把体积压掉一大截。
@@ -15,7 +17,7 @@ a = Analysis(
     ["run.py"],
     pathex=[],
     binaries=[],
-    datas=[("static", "static")],
+    datas=[("static", "static"), ("model", "model")],
     hiddenimports=hidden,
     hookspath=[],
     hooksconfig={},
@@ -23,9 +25,7 @@ a = Analysis(
     excludes=[
         "tkinter",
         "matplotlib",
-        "numpy",
         "pandas",
-        "scipy",
         "IPython",
         "pytest",
         "mcp",

@@ -24,7 +24,8 @@ if errorlevel 1 (
 
 echo [1/3] 清理上次的中间文件...
 if exist build rmdir /s /q build
-if exist dist rmdir /s /q dist
+rem 只删旧 exe，不要整目录删 dist：dist\data 里可能有账本数据
+if exist "dist\流水账本.exe" del "dist\流水账本.exe" >nul
 
 echo [2/3] 正在打包，大约 1-2 分钟，请不要关闭窗口...
 "%PY%" -m PyInstaller liushui.spec --noconfirm

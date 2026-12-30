@@ -23,7 +23,7 @@ if not exist "%PY%" (
 )
 
 echo [2/3] 检查依赖...
-"%PY%" -c "import fastapi, uvicorn, openpyxl, xlrd" >nul 2>nul
+"%PY%" -c "import fastapi, uvicorn, openpyxl, xlrd, numpy, sklearn, joblib" >nul 2>nul
 if errorlevel 1 (
     echo 正在安装依赖，第一次大约 1 分钟，需要联网...
     "%PY%" -m pip install --quiet --upgrade pip

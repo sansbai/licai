@@ -1,0 +1,169 @@
+<Slide style={{
+    width: 1280,
+    height: 720,
+    padding: '56px 60px 60px 60px',
+    background: '#FFFFFF',
+    flexDirection: 'column',
+    fontFamily: 'Arial',
+    eaFontFamily: 'Source Han Sans SC',
+    color: '#1A2230',
+    position: 'relative',
+}}>
+    <Box style={{ position: 'absolute', top: 0, left: 0, width: 1280, height: 8, background: '#1E4FA8' }} />
+
+    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', height: 26 }}>
+        <Text style={{ fontSize: 15, color: '#1E4FA8', fontWeight: 'bold', letterSpacing: 1 }}>
+            单笔交易洗钱识别 · 从模型训练到软件落地
+        </Text>
+        <Text style={{ fontSize: 15, color: '#5F6B7A' }}>三种切分与 PR 曲线 · 08</Text>
+    </Box>
+
+    <Text style={{ marginTop: 10, fontSize: 34, fontWeight: 'bold', color: '#0E3F8C', lineHeight: 1.25 }}>
+        三种切分：六种模型的结果对照与 PR 曲线
+    </Text>
+    <Box style={{ height: 1, background: '#D6DCE5', marginTop: 12 }} />
+
+    <Box style={{ marginTop: 12, height: 490, flexDirection: 'row' }}>
+        <Box style={{ width: 692, height: 490, flexDirection: 'column' }}>
+            <Text style={{ fontSize: 14.5, color: '#4A5568', lineHeight: 1.4 }}>
+                每格：AP / 前 1% 召回 / 等级；三种切分测试集真洗钱数 1,809 / 1,601 / 2,226。
+            </Text>
+
+            <Box style={{ flexDirection: 'row', alignItems: 'center', height: 32, marginTop: 6, padding: '0 10px', background: '#F0F5FC', borderRadius: 4 }}>
+                <Text style={{ flex: 1.15, fontSize: 14, fontWeight: 'bold', color: '#1E4FA8' }}>模型</Text>
+                <Text style={{ flex: 1, fontSize: 13.5, fontWeight: 'bold', color: '#1E4FA8', textAlign: 'center' }}>随机 60/40</Text>
+                <Text style={{ flex: 1, fontSize: 13.5, fontWeight: 'bold', color: '#1E4FA8', textAlign: 'center' }}>按付款账户 60/40</Text>
+                <Text style={{ flex: 1, fontSize: 13.5, fontWeight: 'bold', color: '#1E4FA8', textAlign: 'center' }}>按时间前 60%</Text>
+            </Box>
+
+            <Box style={{ flexDirection: 'column', gap: 4, marginTop: 4 }}>
+                <Box style={{ flexDirection: 'row', alignItems: 'center', height: 44, padding: '0 10px', background: '#F7F9FC', borderRadius: 4 }}>
+                    <Text style={{ flex: 1.15, fontSize: 13.5, fontWeight: 'bold' }}>高斯朴素贝叶斯</Text>
+                    <Box style={{ flex: 1, alignItems: 'center' }}>
+                        <Text style={{ fontSize: 13, color: '#1A2230' }}>0.0010 / 0.6%</Text>
+                        <Text style={{ fontSize: 11.5, fontWeight: 'bold', color: '#D9534F' }}>不合格</Text>
+                    </Box>
+                    <Box style={{ flex: 1, alignItems: 'center' }}>
+                        <Text style={{ fontSize: 13, color: '#1A2230' }}>0.0010 / 0.2%</Text>
+                        <Text style={{ fontSize: 11.5, fontWeight: 'bold', color: '#D9534F' }}>不合格</Text>
+                    </Box>
+                    <Box style={{ flex: 1, alignItems: 'center' }}>
+                        <Text style={{ fontSize: 13, color: '#1A2230' }}>0.0012 / 25.0%</Text>
+                        <Text style={{ fontSize: 11.5, fontWeight: 'bold', color: '#D9534F' }}>不合格</Text>
+                    </Box>
+                </Box>
+
+                <Box style={{ flexDirection: 'row', alignItems: 'center', height: 44, padding: '0 10px', background: '#F7F9FC', borderRadius: 4 }}>
+                    <Text style={{ flex: 1.15, fontSize: 13.5, fontWeight: 'bold' }}>多项式朴素贝叶斯</Text>
+                    <Box style={{ flex: 1, alignItems: 'center' }}>
+                        <Text style={{ fontSize: 13, color: '#1A2230' }}>0.0243 / 27.0%</Text>
+                        <Text style={{ fontSize: 11.5, fontWeight: 'bold', color: '#1E4FA8' }}>良好</Text>
+                    </Box>
+                    <Box style={{ flex: 1, alignItems: 'center' }}>
+                        <Text style={{ fontSize: 13, color: '#1A2230' }}>0.0235 / 24.6%</Text>
+                        <Text style={{ fontSize: 11.5, fontWeight: 'bold', color: '#D9534F' }}>合格</Text>
+                    </Box>
+                    <Box style={{ flex: 1, alignItems: 'center' }}>
+                        <Text style={{ fontSize: 13, color: '#1A2230' }}>0.0266 / 27.6%</Text>
+                        <Text style={{ fontSize: 11.5, fontWeight: 'bold', color: '#1E4FA8' }}>良好</Text>
+                    </Box>
+                </Box>
+
+                <Box style={{ flexDirection: 'row', alignItems: 'center', height: 44, padding: '0 10px', background: '#F7F9FC', borderRadius: 4 }}>
+                    <Text style={{ flex: 1.15, fontSize: 13.5, fontWeight: 'bold' }}>补集朴素贝叶斯</Text>
+                    <Box style={{ flex: 1, alignItems: 'center' }}>
+                        <Text style={{ fontSize: 13, color: '#1A2230' }}>0.0243 / 27.0%</Text>
+                        <Text style={{ fontSize: 11.5, fontWeight: 'bold', color: '#1E4FA8' }}>良好</Text>
+                    </Box>
+                    <Box style={{ flex: 1, alignItems: 'center' }}>
+                        <Text style={{ fontSize: 13, color: '#1A2230' }}>0.0235 / 24.6%</Text>
+                        <Text style={{ fontSize: 11.5, fontWeight: 'bold', color: '#D9534F' }}>合格</Text>
+                    </Box>
+                    <Box style={{ flex: 1, alignItems: 'center' }}>
+                        <Text style={{ fontSize: 13, color: '#1A2230' }}>0.0266 / 27.6%</Text>
+                        <Text style={{ fontSize: 11.5, fontWeight: 'bold', color: '#1E4FA8' }}>良好</Text>
+                    </Box>
+                </Box>
+
+                <Box style={{ flexDirection: 'row', alignItems: 'center', height: 44, padding: '0 10px', background: '#F7F9FC', borderRadius: 4 }}>
+                    <Text style={{ flex: 1.15, fontSize: 13.5, fontWeight: 'bold' }}>伯努利朴素贝叶斯</Text>
+                    <Box style={{ flex: 1, alignItems: 'center' }}>
+                        <Text style={{ fontSize: 13, color: '#1A2230' }}>0.0234 / 26.6%</Text>
+                        <Text style={{ fontSize: 11.5, fontWeight: 'bold', color: '#1E4FA8' }}>良好</Text>
+                    </Box>
+                    <Box style={{ flex: 1, alignItems: 'center' }}>
+                        <Text style={{ fontSize: 13, color: '#1A2230' }}>0.0221 / 24.2%</Text>
+                        <Text style={{ fontSize: 11.5, fontWeight: 'bold', color: '#D9534F' }}>合格</Text>
+                    </Box>
+                    <Box style={{ flex: 1, alignItems: 'center' }}>
+                        <Text style={{ fontSize: 13, color: '#1A2230' }}>0.0275 / 27.3%</Text>
+                        <Text style={{ fontSize: 11.5, fontWeight: 'bold', color: '#1E4FA8' }}>良好</Text>
+                    </Box>
+                </Box>
+
+                <Box style={{ flexDirection: 'row', alignItems: 'center', height: 44, padding: '0 10px', background: '#F7F9FC', borderRadius: 4 }}>
+                    <Text style={{ flex: 1.15, fontSize: 13.5, fontWeight: 'bold' }}>逻辑回归</Text>
+                    <Box style={{ flex: 1, alignItems: 'center' }}>
+                        <Text style={{ fontSize: 13, color: '#1A2230' }}>0.0218 / 28.7%</Text>
+                        <Text style={{ fontSize: 11.5, fontWeight: 'bold', color: '#1E4FA8' }}>良好</Text>
+                    </Box>
+                    <Box style={{ flex: 1, alignItems: 'center' }}>
+                        <Text style={{ fontSize: 13, color: '#1A2230' }}>0.0177 / 27.2%</Text>
+                        <Text style={{ fontSize: 11.5, fontWeight: 'bold', color: '#D9534F' }}>合格</Text>
+                    </Box>
+                    <Box style={{ flex: 1, alignItems: 'center' }}>
+                        <Text style={{ fontSize: 13, color: '#1A2230' }}>0.0216 / 24.2%</Text>
+                        <Text style={{ fontSize: 11.5, fontWeight: 'bold', color: '#D9534F' }}>合格</Text>
+                    </Box>
+                </Box>
+
+                <Box style={{ flexDirection: 'row', alignItems: 'center', height: 44, padding: '0 10px', background: '#E8EFF8', borderRadius: 4 }}>
+                    <Text style={{ flex: 1.15, fontSize: 13.5, fontWeight: 'bold', color: '#0E3F8C' }}>梯度提升树</Text>
+                    <Box style={{ flex: 1, alignItems: 'center' }}>
+                        <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#0E3F8C' }}>0.0275 / 31.2%</Text>
+                        <Text style={{ fontSize: 11.5, fontWeight: 'bold', color: '#0E3F8C' }}>良好</Text>
+                    </Box>
+                    <Box style={{ flex: 1, alignItems: 'center' }}>
+                        <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#0E3F8C' }}>0.0268 / 33.3%</Text>
+                        <Text style={{ fontSize: 11.5, fontWeight: 'bold', color: '#0E3F8C' }}>良好</Text>
+                    </Box>
+                    <Box style={{ flex: 1, alignItems: 'center' }}>
+                        <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#0E3F8C' }}>0.0278 / 30.2%</Text>
+                        <Text style={{ fontSize: 11.5, fontWeight: 'bold', color: '#0E3F8C' }}>良好</Text>
+                    </Box>
+                </Box>
+            </Box>
+
+            <Box style={{
+                flex: 1, marginTop: 10, padding: '9px 12px', background: '#0E3F8C',
+                borderRadius: 6, justifyContent: 'center',
+            }}>
+                <Text style={{ fontSize: 13, color: '#FFFFFF', lineHeight: 1.5 }}>
+                    <span style={{ fontWeight: 'bold' }}>结论：</span>
+                    六种模型、三种切分没有一种达到「优秀」。梯度提升树三种切分 AP 0.0268–0.0278、召回 30.2–33.3%，均「良好」，最稳；逻辑回归按账户、按时间掉到「合格」；高斯 NB 的 AP 远低于 0.010，均不合格。输出只用于线索排序，不能作为认定结论。
+                </Text>
+            </Box>
+        </Box>
+
+        <Box style={{ marginLeft: 28, flex: 1, height: 490, flexDirection: 'column' }}>
+            <Image src="assets/pr_curve.png" style={{ width: 440, height: 309, borderRadius: 4 }} />
+            <Text style={{ marginTop: 6, fontSize: 12.5, color: '#4A5568', lineHeight: 1.45 }}>
+                PR 曲线（随机 60/40）：梯度提升树头部最高；逻辑回归 AUC 最高（0.928），但前 0.1% 召回仅 4.9%。
+            </Text>
+            <Box style={{ marginTop: 8, padding: '8px 11px', background: '#F7F9FC', border: '1px solid #D6DCE5', borderRadius: 6, flexDirection: 'column', gap: 2 }}>
+                <Text style={{ fontSize: 13.5, fontWeight: 'bold', color: '#0E3F8C' }}>为什么三种切分 AP 不同</Text>
+                <Text style={{ fontSize: 12, color: '#1A2230', lineHeight: 1.5 }}>
+                    测试集正例数不同（1,809 / 1,601 / 2,226），随机排序基线随之变化（0.00089 / 0.00083 / 0.00110）；训练集也不同、模型重新训练过。同一列内比模型，同一行三列看稳不稳。
+                </Text>
+            </Box>
+        </Box>
+    </Box>
+
+    <Box style={{
+        position: 'absolute', top: 670, left: 60, right: 60,
+        flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
+    }}>
+        <Text style={{ fontSize: 14, color: '#5F6B7A' }}>单笔交易洗钱识别 · 从模型训练到软件落地</Text>
+        <Text style={{ fontSize: 15, color: '#1E4FA8', fontWeight: 'bold' }}>09 / 10</Text>
+    </Box>
+</Slide>

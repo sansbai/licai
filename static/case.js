@@ -63,6 +63,10 @@
     preview: null,
     insights: null,
     params: {},
+    ml: null,
+    mlFile: null,
+    mlError: "",
+    mlLoading: false,
     loaded: false,
   };
 
@@ -145,6 +149,10 @@
     state.caseId = id;
     state.tab = "overview";
     state.filters = { account_id: "", direction: "", keyword: "", date_from: "", date_to: "" };
+    state.ml = null;
+    state.mlFile = null;
+    state.mlError = "";
+    state.mlLoading = false;
     await loadCase();
     renderWork();
     syncUrl();
@@ -182,7 +190,7 @@
         </div>
       </div>
       <nav class="case-tabs">
-        ${[["overview", "总览"], ["insights", "形态检测"], ["flows", "流水"], ["accounts", "人员与账户"], ["imports", "导入记录"]]
+        ${[["overview", "总览"], ["insights", "形态检测"], ["ml", "模型初筛"], ["flows", "流水"], ["accounts", "人员与账户"], ["imports", "导入记录"]]
           .map(([key, label]) =>
             `<button data-act="tab" data-tab="${key}" class="${state.tab === key ? "is-active" : ""}">${label}</button>`)
           .join("")}
@@ -194,6 +202,7 @@
   function renderPanel() {
     if (state.tab === "overview") renderOverview();
     else if (state.tab === "insights") renderInsights();
+    else if (state.tab === "ml") renderMlScreen();
     else if (state.tab === "flows") renderFlows();
     else if (state.tab === "accounts") renderAccounts();
     else renderImports();
@@ -660,6 +669,127 @@
       </div>`;
   }
 
+  // ---------------------------------------------------------------- 模型初筛
+  const mlPct = (v) => (Number(v || 0) * 100).toFixed(1) + "%";
+  const mlScore = (v) => {
+    const n = Number(v || 0);
+    return n >= 0.001 ? n.toFixed(4) : n.toFixed(6);
+  };
+  const mlAmount = (v) => Number(v || 0).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  function mlModelLine(m) {
+    if (!m || !m.train_rows) return "模型：梯度提升树";
+    return `模型：${m.name}｜训练 ${Number(m.train_rows).toLocaleString("zh-CN")} 笔（正例 ${Number(m.train_positives).toLocaleString("zh-CN")}）`
+      + `｜公开基准随机测试：前 1% 召回 ${mlPct(m.top1pct_recall)}、命中率 ${mlPct(m.top1pct_precision)}、排序分 AP ${Number(m.ap || 0).toFixed(4)}（${m.grade_rank}；概率${m.grade_probability}）`;
+  }
+
+  function renderMlResult(r) {
+    const m = r.model || {};
+    const rows = r.items.map((it) => `
+      <tr class="${it.alert ? "is-alert" : ""}">
+        <td class="num">${it.rank}</td>
+        <td class="num ml-score">${mlScore(it.score)}</td>
+        <td style="white-space:nowrap">${esc(it.time)}</td>
+        <td><span class="case-account-no">${esc(it.from_bank || "—")}</span><br><span class="case-account-no">${esc(it.from_account || "—")}</span></td>
+        <td><span class="case-account-no">${esc(it.to_bank || "—")}</span><br><span class="case-account-no">${esc(it.to_account || "—")}</span></td>
+        <td class="num">${mlAmount(it.amount_received)}<div class="case-sub">${esc(it.currency_received || "")}${Math.abs(Number(it.amount_paid) - Number(it.amount_received)) > 1e-9 ? ` · 付 ${mlAmount(it.amount_paid)}` : ""}</div></td>
+        <td>${esc(it.payment_format || "—")}</td>
+        <td>${it.alert ? `<span class="flag hot">重点关注</span>` : `<span class="case-sub">—</span>`}</td>
+      </tr>`).join("");
+
+    const more = r.shown < r.alert_k
+      ? `当前显示前 <b>${r.shown}</b> 笔；<button class="btn btn-sm" data-act="ml-show-all">显示全部重点关注（前 ${(r.alert_ratio * 100).toFixed(0)}%，共 ${r.alert_k} 笔）</button>`
+      : `已显示 <b>${r.shown}</b> 笔${r.shown >= r.alert_k ? `（即全部重点关注，前 ${(r.alert_ratio * 100).toFixed(0)}%）` : `（前 ${r.shown} 笔）`}，其中「重点关注」共 ${r.alert_k} 笔`;
+    const warns = [];
+    if (r.skipped_rows > 0) warns.push(`有 ${r.skipped_rows} 行因为时间或金额格式不对被跳过。`);
+    if (r.missing_columns && r.missing_columns.length) warns.push(`缺少列：${r.missing_columns.join("、")}，按未知处理，结果可能偏。`);
+
+    return `
+      <div class="case-kpi">
+        <div class="kpi"><label>流水笔数</label><b>${Number(r.total_rows).toLocaleString("zh-CN")}</b><small>${esc(r.filename)}</small></div>
+        <div class="kpi"><label>重点关注（前 ${(r.alert_ratio * 100).toFixed(0)}%）</label><b class="out">${Number(r.alert_k).toLocaleString("zh-CN")}</b><small>按模型分从高到低取</small></div>
+        <div class="kpi"><label>告警线模型分</label><b>${mlScore(r.alert_score_cutoff)}</b><small>排进前 ${(r.alert_ratio * 100).toFixed(0)}% 的最低分</small></div>
+        <div class="kpi"><label>最高分</label><b>${mlScore(r.score_stats && r.score_stats.max)}</b><small>用时 ${(Number(r.elapsed_ms || 0) / 1000).toFixed(1)} 秒</small></div>
+      </div>
+      <div class="case-note" style="margin-bottom:14px">
+        <b>这是线索排序，不是结论。</b>${esc(r.disclaimer || "")}
+      </div>
+      ${warns.length ? `<div class="case-note" style="margin-bottom:14px">${warns.map(esc).join("<br>")}</div>` : ""}
+      <div class="card">
+        <div class="card-head">
+          <h3>按模型分从高到低</h3>
+          <span class="hint">模型分只用于排序，不是真实概率</span>
+        </div>
+        <div class="table-wrap ml-table">
+          <table>
+            <thead><tr>
+              <th class="num">排名</th><th class="num">模型分</th><th>交易时间</th>
+              <th>付款方（银行 / 账号）</th><th>收款方（银行 / 账号）</th>
+              <th class="num">收款金额</th><th>支付方式</th><th>标记</th>
+            </tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+        <div class="case-sub" style="margin-top:10px;line-height:1.8">${more}</div>
+        <div class="case-sub" style="margin-top:8px;line-height:1.8">
+          ${esc(mlModelLine(m))}<br>
+          模型只在公开基准（IBM AML 模拟数据）的单笔交易字段上训练过；换到真实案件流水需要重新训练。模型只给线索，不能认定同伙或「明知」。
+        </div>
+      </div>`;
+  }
+
+  function renderMlScreen() {
+    const r = state.ml;
+    const picked = state.mlFile ? state.mlFile.name : "";
+    const pct = r ? (r.alert_ratio * 100).toFixed(0) : "1";
+    $("#case-panel").innerHTML = `
+      <div class="card" style="margin-bottom:14px">
+        <div class="card-head">
+          <h3>模型初筛：先看最值得先看的那些笔</h3>
+          <span class="hint">${r ? "重新选文件可以再跑一次" : "上传交易明细 CSV"}</span>
+        </div>
+        <p class="case-sub" style="margin:0 0 10px">
+          内置模型（梯度提升树）给每一笔交易打一个模型分，按分数从高到低排，并把前 ${pct}% 标成「重点关注」。
+        </p>
+        <div class="ml-up">
+          <input type="file" id="ml-file" accept=".csv,text/csv">
+          <button class="btn btn-primary btn-sm" data-act="ml-run" ${state.mlLoading ? "disabled" : ""}>${state.mlLoading ? "正在初筛…" : "开始初筛"}</button>
+          ${state.mlLoading ? `<span class="case-sub">10 万笔大约几秒，请不要关页面…</span>` : (picked && !r ? `<span class="case-sub">已选：${esc(picked)}</span>` : "")}
+        </div>
+        ${state.mlError ? `<div class="case-warn" style="margin-top:10px">${esc(state.mlError)}</div>` : ""}
+        <details class="ml-guide">
+          <summary>CSV 需要哪些列？</summary>
+          <p>表头中文或英文都行：<b>交易时间、付款银行、付款账号、收款银行、收款账号、收款金额、收款币种、付款金额、付款币种、支付方式</b>；有交易流水号也可以，没有不影响。一次最多 30 万笔。</p>
+        </details>
+      </div>
+      ${r ? renderMlResult(r) : `<div class="case-note">
+        <b>这个页签做什么：</b>把一份交易明细 CSV 交给模型，按「像不像洗钱」排序，把最可疑的前 1% 标出来，方便你先查这一小部分。<br>
+        <b>先说清楚边界：</b>模型分只用于排序，<b>不是真实概率</b>；前 1% 里大部分仍然是误报，没排进前 1% 也不代表没问题。模型只在公开基准（IBM AML 模拟数据）的单笔交易字段上训练过，换到真实案件流水需要重新训练；只给线索，不能认定同伙或「明知」。
+      </div>`}`;
+  }
+
+  async function runMlScreen(display) {
+    if (state.mlLoading) return;
+    const input = $("#ml-file");
+    const file = (input && input.files && input.files[0]) || state.mlFile;
+    if (!file) { toast("先点「选择文件」选一份 CSV"); return; }
+    if (!/\.csv$/i.test(file.name || "")) { toast("请选择 .csv 文件"); return; }
+    state.mlFile = file;
+    state.mlLoading = true;
+    state.mlError = "";
+    renderMlScreen();
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      if (display) form.append("display", String(display));
+      state.ml = await api(`/api/cases/${state.caseId}/ml-screen`, { method: "POST", body: form });
+    } catch (e) {
+      state.mlError = e.message;
+    }
+    state.mlLoading = false;
+    renderMlScreen();
+  }
+
   // ---------------------------------------------------------------- 抽屉表单
   function formNewCase(c) {
     const isEdit = !!c;
@@ -947,6 +1077,8 @@
       if (act === "new-subject") return formNewSubject();
       if (act === "new-account") return formNewAccount();
       if (act === "import") return formImport();
+      if (act === "ml-run") return runMlScreen();
+      if (act === "ml-show-all") return runMlScreen(state.ml ? state.ml.alert_k : 100);
 
       if (act === "tab") {
         state.tab = target.dataset.tab;
